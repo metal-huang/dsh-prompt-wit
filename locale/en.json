@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Prompt Wit (妙思)",
+    "description": "In-composer prompt polish that reuses the session's full context in a side call — it refines your draft while hitting the prompt cache, without touching the main conversation, and reverts in one click.",
+    "detail": "docs/DESIGN.md"
+  }
+}

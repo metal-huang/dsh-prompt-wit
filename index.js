@@ -1,0 +1,495 @@
+/**
+ * 妙思 Prompt Wit — Host half.
+ *
+ * 一条本机回环 HTTP 路由，把输入框草稿改写成一个更清晰的提示词。
+ *
+ * 核心做法（照抄 dsh-agent-loop 的发请求拼装，见 docs/DESIGN.md §5）：
+ *   - `messages = session.deriveMessages()`（system-role 头 + 完整历史，就是主会话
+ *     下次请求的前缀），末尾再追加一条「润色指令 + 草稿」的 user 消息；
+ *   - `config / tools / toolHistory` 直接取 `session.requestHeader()` /
+ *     `session.toolHistory()` 现成的，不重新推导 → 前缀逐字一致；
+ *   - `ctx.llm.stream()` 发出；**不 `session.append`、不新增 turn**。
+ *   于是这次调用既复用了完整上下文，又天然命中 DeepSeek 的前缀缓存，还不脏主会话。
+ *
+ * 行为与外层工具（dsh-prompt-polish 等）一致：风格档位、事实保真校验（不合格
+ * 纠正重试一次）、生成中可取消、结果回填草稿可一键回退。路由由 GUI 同一个
+ * `webServer` 提供，浏览器同源调用，无需额外凭据。
+ *
+ * 本模块刻意不从 harness 包里 import：workspace 安装的 bundle 解析裸导入是相对
+ * workspace 而非运行安装的，所以这里只用 `llm` / `webServer` 服务文档化的普通
+ * 结构来拼请求与消费流。
+ *
+ * @module @local/dsh-prompt-wit
+ */
+
+/** 硬依赖服务：`llm`（发请求）与 `webServer`（回环路由）。 */
+export const inject = ['webServer', 'llm']
+
+/** 本插件独占的路由前缀。 */
+const ROUTE_PREFIX = '/dsh-prompt-wit'
+
+/** 一次请求体的上限（一份草稿，不是整篇文档）。 */
+const MAX_BODY_BYTES = 256 * 1024
+
+/** 一次旁路调用的兜底截止时间。 */
+const DEFAULT_TIMEOUT_MS = 60_000
+
+/** 风格 id（按菜单顺序，第一个为默认）。 */
+const STYLE_ORDER = ['balanced', 'concise', 'detailed', 'code']
+
+/** 每档风格的改写指令（英文短句，避免把草稿语言带偏；语言由指令第 2 条锁定草稿本身）。 */
+const STYLES = {
+  balanced:
+    'STYLE: Balanced. Make the prompt clear and specific — state the task, its scope, the constraints, and the expected output — at roughly the same length as the original. Do not pad it with requirements the original does not imply.',
+  concise:
+    'STYLE: Concise. Keep the rewrite as short as possible while removing ambiguity: one compact paragraph or a few short points. Cut every word that does not add meaning.',
+  detailed:
+    'STYLE: Detailed. Expand into a structured prompt with explicit parts for task, context, constraints, and expected output format. Prefer short labelled lines over long prose.',
+  code:
+    'STYLE: Code-oriented. Frame the request for a coding assistant: name the language or runtime only when the original implies it, specify inputs, outputs, edge cases, and how the result is verified. Do not invent libraries, APIs, or versions.',
+}
+
+/** 降级（无会话前缀）时使用的一次性 system 提示。 */
+const FALLBACK_SYSTEM_PROMPT = `You are a prompt engineering assistant. Rewrite the user's draft into a clearer, more specific prompt for the target AI assistant. Return only the rewritten prompt, in the same language as the draft, preserving every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim. Do not answer the draft or add requirements it does not imply.`
+
+/** 归一化一个风格 id。 */
+export function pickStyle(value) {
+  return typeof value === 'string' && Object.hasOwn(STYLES, value) ? value : STYLE_ORDER[0]
+}
+
+/**
+ * 组装追加在完整会话前缀之后的「润色指令 + 草稿」文本。
+ * @param {string} draft - 用户当前草稿。
+ * @param {string} styleId - 风格 id。
+ * @returns {string} 追加的 user 消息正文。
+ */
+export function buildInstruction(draft, styleId) {
+  const style = STYLES[pickStyle(styleId)]
+  return [
+    '【妙思 · 提示词润色】',
+    '下面「草稿」是我准备发给 AI 助手的一段话。请把它改写成一个更清晰、更具体、更可执行的提示词。',
+    '',
+    '硬性要求：',
+    '1. 只输出改写后的提示词正文；不要解释、不要加标题或代码围栏、不要复述草稿、不要回答或执行草稿里的请求、不要调用任何工具。',
+    '2. 保持语言一致：草稿是中文就输出中文，是英文就输出英文；中英混排就保持自然的混排，不要翻译。',
+    '3. 事实保真：草稿中的数字、版本号、文件路径、URL、引号内的文字、代码标识符必须逐字保留；不得新增草稿没有提到的技术、库、版本或额外要求。',
+    '4. 不要丢掉原意，也不要把它改成另一个任务。',
+    '',
+    style,
+    '',
+    '草稿：',
+    '<<<DRAFT',
+    draft,
+    'DRAFT>>>',
+  ].join('\n')
+}
+
+/** 一条只用于本次请求的 user 消息（llm 服务的普通消息结构）。 */
+function instructionMessage(draft, styleId) {
+  return {
+    id: `prompt-wit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    role: 'user',
+    content: [{ type: 'text', text: buildInstruction(draft, styleId) }],
+    source: { kind: 'user' },
+  }
+}
+
+/**
+ * 从文本里抽「必须逐字保留」的硬事实：URL、反引号片段、引号内文本、路径、
+ * 带点的版本号、独立数字、camelCase / snake_case 标识符。普通词不在其列——
+ * 那正是改写要动的东西。
+ * @param {string} text - 原始草稿。
+ * @returns {string[]} 去重后的 token，长的在前。
+ */
+export function factTokens(text) {
+  const found = new Set()
+  const patterns = [
+    // URL：遇到空白、HTML 括角、引号、反引号或中英文标点即止，避免把后面的正文吞进来。
+    /https?:\/\/[^\s<>)\]}"'`，。；：、）】」』]+/gu,
+    /`([^`\n]{1,120})`/gu,
+    /"([^"\n]{1,120})"/gu,
+    /'([^'\n]{1,120})'/gu,
+    /“([^”\n]{1,120})”/gu,
+    /(?:[A-Za-z]:)?[\\/][\p{L}\p{N}_.@-]+(?:[\\/][\p{L}\p{N}_.@-]+)+/gu,
+    // 版本号：v0.2.2-rc.3 / 1.2.3 / 3.1 等（可带后缀），放在通用数字前先抓整串。
+    /\bv?\d+(?:\.\d+)+(?:[-+][\w.]+)*/giu,
+    /\b\d+\b/gu,
+    /\b[a-z]+[A-Z][A-Za-z0-9]*\b/gu,
+    /\b[a-z][a-z0-9]*_[a-z0-9_]+\b/gu,
+  ]
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      const token = (match[1] ?? match[0]).trim().replace(/[.,;:!?]+$/u, '')
+      if (token.length > 0) found.add(token)
+    }
+  }
+  return [...found].sort((a, b) => b.length - a.length)
+}
+
+/**
+ * 事实保真校验：硬事实逐字保留。
+ * @param {string} input - 原始草稿。
+ * @param {string} output - 改写结果。
+ * @returns {{ ok: boolean, missing: string[] }}
+ */
+export function fidelityCheck(input, output) {
+  const missing = []
+  for (const token of factTokens(input)) {
+    const boundary = /^\d+$/u.test(token)
+      ? '\\d'
+      : /^[A-Za-z][A-Za-z0-9_]*$/u.test(token)
+        ? '[A-Za-z0-9_]'
+        : undefined
+    const preserved =
+      boundary === undefined
+        ? output.includes(token)
+        : new RegExp(`(?<!${boundary})${token}(?!${boundary})`, 'u').test(output)
+    if (!preserved) missing.push(token)
+  }
+  return { ok: missing.length === 0, missing }
+}
+
+/** 去掉模型可能仍加的包裹：一层代码围栏，或首尾引号。 */
+export function cleanResult(text) {
+  let out = text.trim()
+  const fenced = /^```[^\n]*\n([\s\S]*?)\n```$/u.exec(out)
+  if (fenced !== null) out = fenced[1].trim()
+  out = out.replace(/^["'“”‘’]|["'“”‘’]$/gu, '').trim()
+  return out
+}
+
+/** 读一个受字节上限约束的 JSON 请求体；读不到或超限返回 undefined。 */
+async function readJsonBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size <= MAX_BODY_BYTES) chunks.push(chunk)
+  }
+  if (size > MAX_BODY_BYTES) return undefined
+  if (chunks.length === 0) return {}
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 当前会话的 Session（拿不到返回 undefined）。 */
+function sessionOf(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+  try {
+    const agents = ctx.get('agents')
+    const agent = agents?.get?.(sessionId)
+    return agent?.session ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 会话自身 durable 的 modelSelection 投影，用于降级时的 provider/model。 */
+function sessionSelection(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+  try {
+    const agents = ctx.get('agents')
+    const projections = ctx.get('sessionProjections')
+    if (agents === undefined || projections === undefined) return undefined
+    const agent = agents.get(sessionId)
+    if (!agent) return undefined
+    const state = projections.stateOf(agent.session, 'modelSelection')
+    const selection = state?.pending ?? state?.lastUsed
+    if (selection === null || selection === undefined) return undefined
+    if (typeof selection.provider !== 'string' || typeof selection.model !== 'string') return undefined
+    return {
+      provider: selection.provider,
+      model: selection.model,
+      reasoningEffort: typeof selection.reasoningEffort === 'string' ? selection.reasoningEffort : undefined,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** profile 默认选择（无会话级选择时兜底）。 */
+function defaultSelection(ctx) {
+  try {
+    const current = ctx.get('agentDefaultModel')?.currentSelection?.()
+    if (current === undefined || current === null) return undefined
+    if (typeof current.provider !== 'string' || typeof current.model !== 'string') return undefined
+    return {
+      provider: current.provider,
+      model: current.model,
+      reasoningEffort: typeof current.reasoningEffort === 'string' ? current.reasoningEffort : undefined,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** 综合会话投影 / 客户端上报 / profile 默认，挑一个可用的路由。 */
+function chooseFallbackSelection(ctx, request) {
+  const fromClient =
+    typeof request.provider === 'string' &&
+    typeof request.model === 'string' &&
+    request.provider !== '' &&
+    request.model !== ''
+      ? {
+          provider: request.provider,
+          model: request.model,
+          reasoningEffort: typeof request.reasoningEffort === 'string' ? request.reasoningEffort : undefined,
+        }
+      : undefined
+  for (const candidate of [sessionSelection(ctx, request.sessionId), fromClient, defaultSelection(ctx)]) {
+    if (candidate !== undefined) return candidate
+  }
+  return undefined
+}
+
+/**
+ * 拼一次旁路请求。有会话头时复用完整前缀（命中缓存）；无会话头时降级为一次性调用。
+ * @returns {{ request: object, mode: 'cache-prefix'|'fallback', provider: string, model: string }}
+ *   或 `{ error }`。
+ */
+export function buildPolishRequest(ctx, session, request, draft, styleId, signal) {
+  const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
+
+  if (header !== undefined && header !== null && header.config) {
+    // 正式路径：完整前缀 + 末尾追加一条 user 消息；config/tools/toolHistory 全取现成的。
+    const messages = [...session.deriveMessages(), instructionMessage(draft, styleId)]
+    const req = {
+      ...header.config,
+      messages,
+      toolHistory: session.toolHistory(),
+      ...(Array.isArray(header.tools) && header.tools.length > 0 ? { tools: header.tools } : {}),
+      sessionId: session.id,
+      signal,
+    }
+    return {
+      request: req,
+      mode: 'cache-prefix',
+      provider: header.config.provider,
+      model: header.config.model,
+    }
+  }
+
+  // 降级：还没发过请求（全新会话），没有可复用的前缀，用一次性通道。
+  const selection = chooseFallbackSelection(ctx, request)
+  if (selection === undefined) {
+    return { error: { ok: false, code: 'no_model', error: '当前会话还没有可用模型，无法润色' } }
+  }
+  const req = {
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+    messages: [instructionMessage(draft, styleId)],
+    system: FALLBACK_SYSTEM_PROMPT,
+    ...(session?.id === undefined ? {} : { sessionId: session.id }),
+    signal,
+  }
+  return { request: req, mode: 'fallback', provider: selection.provider, model: selection.model }
+}
+
+/**
+ * 发一次调用并收集文本 + usage。
+ * @returns {{ ok: true, text: string, usage?: object } | { ok: false, code: string, error: string }}
+ */
+async function callModel(ctx, request, signal) {
+  let output = ''
+  let usage
+  let finish
+  try {
+    signal.throwIfAborted()
+    for await (const chunk of ctx.llm.stream(request)) {
+      if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
+      else if (chunk?.type === 'usage') usage = chunk.usage
+      else if (chunk?.type === 'finish') finish = chunk.reason
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: signal.aborted ? 'aborted' : 'llm_error',
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+  if (signal.aborted) return { ok: false, code: 'aborted', error: '已取消或超时' }
+  if (finish?.kind === 'error') {
+    return { ok: false, code: 'llm_error', error: finish.failure?.message ?? '模型调用失败' }
+  }
+  if (finish?.kind === 'aborted') {
+    return { ok: false, code: 'aborted', error: finish.failure?.message ?? '已取消' }
+  }
+  const cleaned = cleanResult(output)
+  if (cleaned === '') return { ok: false, code: 'empty_result', error: '模型没有返回任何文本' }
+  return { ok: true, text: cleaned, usage }
+}
+
+/** 保真校验失败时，重试携带的纠正说明。 */
+function correctionNote(input, check) {
+  const lines = ['CORRECTION — 上一次改写没有通过保真校验，请严格按下面修正：']
+  if (check.missing.length > 0) {
+    lines.push(
+      `1. 这些原始 token 丢了，请把它们逐字原样补回、不要改动：${check.missing
+        .map((token) => `«${token}»`)
+        .join('、')}`,
+    )
+  }
+  lines.push('2. 只返回修正后的提示词正文，不要任何解释。')
+  return lines.join('\n')
+}
+
+/**
+ * 一次完整的润色：拼请求 → 调模型 → 保真校验（失败纠正重试一次）。
+ * @returns 结果对象，`ok: true` 时含 text / style / mode / fidelity / usage。
+ */
+async function polish(ctx, request, signal, options) {
+  const draft = typeof request.text === 'string' ? request.text : ''
+  if (draft.trim() === '') return { ok: false, code: 'empty_input', error: '草稿为空' }
+  if (draft.length > options.maxInputChars) {
+    return { ok: false, code: 'too_long', error: `草稿超过 ${options.maxInputChars} 字符上限` }
+  }
+  const styleId = pickStyle(request.style)
+  const session = sessionOf(ctx, request.sessionId)
+  const built = buildPolishRequest(ctx, session, request, draft, styleId, signal)
+  if (built.error !== undefined) return built.error
+
+  const first = await callModel(ctx, built.request, signal)
+  if (!first.ok) return first
+
+  if (!options.fidelityGuard) {
+    return {
+      ok: true,
+      text: first.text,
+      style: styleId,
+      mode: built.mode,
+      provider: built.provider,
+      model: built.model,
+      fidelity: 'skipped',
+      usage: first.usage,
+    }
+  }
+
+  const check = fidelityCheck(draft, first.text)
+  if (check.ok) {
+    return {
+      ok: true,
+      text: first.text,
+      style: styleId,
+      mode: built.mode,
+      provider: built.provider,
+      model: built.model,
+      fidelity: 'ok',
+      usage: first.usage,
+    }
+  }
+
+  // 一次性纠正重试：保真是闸门，不是无限改写循环。
+  const retryMessages = [
+    ...(Array.isArray(built.request.messages) ? built.request.messages : []),
+    { id: `prompt-wit-fix-${Date.now().toString(36)}`, role: 'user', content: [{ type: 'text', text: correctionNote(draft, check) }], source: { kind: 'user' } },
+  ]
+  const retryRequest = { ...built.request, messages: retryMessages }
+  const retry = await callModel(ctx, retryRequest, signal)
+  if (!retry.ok) return retry
+  const retryCheck = fidelityCheck(draft, retry.text)
+  if (!retryCheck.ok) {
+    return { ok: false, code: 'fidelity_failed', error: '改写没有逐字保留原文事实，草稿保持不变' }
+  }
+  return {
+    ok: true,
+    text: retry.text,
+    style: styleId,
+    mode: built.mode,
+    provider: built.provider,
+    model: built.model,
+    fidelity: 'corrected',
+    usage: retry.usage,
+  }
+}
+
+/** 写一个 JSON 响应。 */
+function sendJson(res, status, value) {
+  if (res.destroyed || res.writableEnded) return
+  const body = JSON.stringify(value)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    'cache-control': 'no-store',
+  })
+  res.end(body)
+}
+
+/** 归一化插件配置。 */
+function normalizeConfig(config) {
+  const c = config && typeof config === 'object' ? config : {}
+  return {
+    maxInputChars: Number.isFinite(c.maxInputChars) ? c.maxInputChars : 20_000,
+    timeoutMs: Number.isFinite(c.timeoutMs) ? c.timeoutMs : DEFAULT_TIMEOUT_MS,
+    fidelityGuard: c.fidelityGuard !== false,
+    rateLimitPerMinute: Number.isFinite(c.rateLimitPerMinute) ? c.rateLimitPerMinute : 20,
+  }
+}
+
+/**
+ * Host 半边。
+ * @param {object} ctx - 插件上下文。
+ * @param {object} [config] - 行配置（见 docs/DESIGN.md §9）。
+ */
+export function apply(ctx, config) {
+  const options = normalizeConfig(config)
+  const hits = []
+  const allowCall = () => {
+    if (options.rateLimitPerMinute <= 0) return true
+    const now = Date.now()
+    while (hits.length > 0 && now - hits[0] > 60_000) hits.shift()
+    if (hits.length >= options.rateLimitPerMinute) return false
+    hits.push(now)
+    return true
+  }
+
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'prefix',
+        path: ROUTE_PREFIX,
+        handler: async (req, res) => {
+          const pathname = (req.url ?? '/').split('?')[0]
+          if (pathname !== `${ROUTE_PREFIX}/polish`) {
+            sendJson(res, 404, { ok: false, code: 'not_found', error: '未知的 prompt-wit 路由' })
+            return
+          }
+          if (req.method !== 'POST') {
+            sendJson(res, 405, { ok: false, code: 'method_not_allowed', error: '请用 POST' })
+            return
+          }
+          if (!allowCall()) {
+            sendJson(res, 429, { ok: false, code: 'rate_limited', error: '调用太频繁，请稍后再试' })
+            return
+          }
+          const body = await readJsonBody(req).catch(() => undefined)
+          if (body === undefined) {
+            sendJson(res, 400, { ok: false, code: 'invalid_request', error: '需要 256 KiB 以内的 JSON 请求体' })
+            return
+          }
+          const controller = new AbortController()
+          const cancel = () => controller.abort()
+          const timeout = setTimeout(cancel, options.timeoutMs)
+          timeout.unref?.()
+          res.once('close', cancel)
+          try {
+            sendJson(res, 200, await polish(ctx, body, controller.signal, options))
+          } catch (error) {
+            sendJson(res, 500, {
+              ok: false,
+              code: 'internal',
+              error: error instanceof Error ? error.message : String(error),
+            })
+          } finally {
+            clearTimeout(timeout)
+            res.removeListener('close', cancel)
+          }
+        },
+      }),
+    'prompt-wit: polish route',
+  )
+}

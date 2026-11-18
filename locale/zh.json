@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "妙思 Prompt Wit",
+    "description": "输入框里的提示词润色：复用当前会话的完整上下文做一次性旁路改写，命中缓存、回填草稿而不惊动主会话，可一键回退。",
+    "detail": "docs/DESIGN.md"
+  }
+}
