@@ -246,6 +246,26 @@ function chooseFallbackSelection(ctx, request) {
   return undefined
 }
 
+/** 这条消息是否带 tool-call 块。 */
+function hasToolCall(message) {
+  if (!message || message.role !== 'assistant' || !Array.isArray(message.content)) return false
+  return message.content.some((block) => block?.type === 'tool-call')
+}
+
+/**
+ * 取会话的完整消息前缀，并去掉末尾「还没有工具结果」的 assistant tool-call。
+ * 空闲会话里末尾通常是 assistant 文本或 user 消息，原样保留；只有当用户恰好在主会话
+ * 一个工具调用执行途中触发润色时才会裁掉那一条——否则会发出「工具调用没有结果」的
+ * 非法序列（DeepSeek 适配器会直接 INVALID_REQUEST）。
+ * @param {object} session - 当前会话。
+ * @returns {object[]} 可安全重放的消息前缀。
+ */
+export function safeBoundaryMessages(session) {
+  const boundary = [...session.deriveMessages()]
+  while (boundary.length > 0 && hasToolCall(boundary[boundary.length - 1])) boundary.pop()
+  return boundary
+}
+
 /**
  * 拼一次旁路请求。有会话头时复用完整前缀（命中缓存）；无会话头时降级为一次性调用。
  * @returns {{ request: object, mode: 'cache-prefix'|'fallback', provider: string, model: string }}
@@ -256,7 +276,7 @@ export function buildPolishRequest(ctx, session, request, draft, styleId, signal
 
   if (header !== undefined && header !== null && header.config) {
     // 正式路径：完整前缀 + 末尾追加一条 user 消息；config/tools/toolHistory 全取现成的。
-    const messages = [...session.deriveMessages(), instructionMessage(draft, styleId)]
+    const messages = [...safeBoundaryMessages(session), instructionMessage(draft, styleId)]
     const req = {
       ...header.config,
       messages,
@@ -298,10 +318,12 @@ async function callModel(ctx, request, signal) {
   let output = ''
   let usage
   let finish
+  let sawToolCall = false
   try {
     signal.throwIfAborted()
     for await (const chunk of ctx.llm.stream(request)) {
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') output += chunk.text
+      else if (chunk?.type === 'tool-call-delta') sawToolCall = true
       else if (chunk?.type === 'usage') usage = chunk.usage
       else if (chunk?.type === 'finish') finish = chunk.reason
     }
@@ -320,7 +342,14 @@ async function callModel(ctx, request, signal) {
     return { ok: false, code: 'aborted', error: finish.failure?.message ?? '已取消' }
   }
   const cleaned = cleanResult(output)
-  if (cleaned === '') return { ok: false, code: 'empty_result', error: '模型没有返回任何文本' }
+  if (cleaned === '') {
+    return {
+      ok: false,
+      code: sawToolCall || finish?.kind === 'tool-calls' ? 'tool_calls' : 'empty_result',
+      error: '模型没有返回文本',
+      usage,
+    }
+  }
   return { ok: true, text: cleaned, usage }
 }
 
@@ -338,6 +367,41 @@ function correctionNote(input, check) {
   return lines.join('\n')
 }
 
+/** 一条追加给纠正重试的 user 消息。 */
+function correctionMessage(draft, check) {
+  return {
+    id: `prompt-wit-fix-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    role: 'user',
+    content: [{ type: 'text', text: correctionNote(draft, check) }],
+    source: { kind: 'user' },
+  }
+}
+
+/**
+ * 对一个请求执行「调用 → 保真校验（失败纠正重试一次）」。
+ * @returns 结果对象（含 text / fidelity / usage，或失败 code/error）。
+ */
+async function runGuarded(ctx, request, draft, styleId, options, signal) {
+  const first = await callModel(ctx, request, signal)
+  if (!first.ok) return first
+  if (!options.fidelityGuard) return { ok: true, text: first.text, fidelity: 'skipped', usage: first.usage }
+  const check = fidelityCheck(draft, first.text)
+  if (check.ok) return { ok: true, text: first.text, fidelity: 'ok', usage: first.usage }
+
+  // 一次性纠正重试：保真是闸门，不是无限改写循环。
+  const retryRequest = {
+    ...request,
+    messages: [...(Array.isArray(request.messages) ? request.messages : []), correctionMessage(draft, check)],
+  }
+  const retry = await callModel(ctx, retryRequest, signal)
+  if (!retry.ok) return retry
+  const retryCheck = fidelityCheck(draft, retry.text)
+  if (!retryCheck.ok) {
+    return { ok: false, code: 'fidelity_failed', error: '改写没有逐字保留原文事实，草稿保持不变', usage: retry.usage }
+  }
+  return { ok: true, text: retry.text, fidelity: 'corrected', usage: retry.usage }
+}
+
 /**
  * 一次完整的润色：拼请求 → 调模型 → 保真校验（失败纠正重试一次）。
  * @returns 结果对象，`ok: true` 时含 text / style / mode / fidelity / usage。
@@ -353,58 +417,27 @@ async function polish(ctx, request, signal, options) {
   const built = buildPolishRequest(ctx, session, request, draft, styleId, signal)
   if (built.error !== undefined) return built.error
 
-  const first = await callModel(ctx, built.request, signal)
-  if (!first.ok) return first
-
-  if (!options.fidelityGuard) {
-    return {
-      ok: true,
-      text: first.text,
-      style: styleId,
-      mode: built.mode,
-      provider: built.provider,
-      model: built.model,
-      fidelity: 'skipped',
-      usage: first.usage,
-    }
-  }
-
-  const check = fidelityCheck(draft, first.text)
-  if (check.ok) {
-    return {
-      ok: true,
-      text: first.text,
-      style: styleId,
-      mode: built.mode,
-      provider: built.provider,
-      model: built.model,
-      fidelity: 'ok',
-      usage: first.usage,
-    }
-  }
-
-  // 一次性纠正重试：保真是闸门，不是无限改写循环。
-  const retryMessages = [
-    ...(Array.isArray(built.request.messages) ? built.request.messages : []),
-    { id: `prompt-wit-fix-${Date.now().toString(36)}`, role: 'user', content: [{ type: 'text', text: correctionNote(draft, check) }], source: { kind: 'user' } },
-  ]
-  const retryRequest = { ...built.request, messages: retryMessages }
-  const retry = await callModel(ctx, retryRequest, signal)
-  if (!retry.ok) return retry
-  const retryCheck = fidelityCheck(draft, retry.text)
-  if (!retryCheck.ok) {
-    return { ok: false, code: 'fidelity_failed', error: '改写没有逐字保留原文事实，草稿保持不变' }
-  }
-  return {
-    ok: true,
-    text: retry.text,
+  const decorate = (res, mode) => ({
+    ...res,
     style: styleId,
-    mode: built.mode,
+    mode,
     provider: built.provider,
     model: built.model,
-    fidelity: 'corrected',
-    usage: retry.usage,
+  })
+
+  const result = await runGuarded(ctx, built.request, draft, styleId, options, signal)
+
+  // 模型在本该返回文本时却选择了调用工具（agentic 前缀 + tools 的副作用）：
+  // 去掉 tools / toolHistory 再试一次——消息前缀不变（仍尽量命中缓存），但迫使它只输出文本。
+  if (!result.ok && built.mode === 'cache-prefix' && (result.code === 'tool_calls' || result.code === 'empty_result')) {
+    const noToolRequest = { ...built.request }
+    delete noToolRequest.tools
+    delete noToolRequest.toolHistory
+    const retry = await runGuarded(ctx, noToolRequest, draft, styleId, options, signal)
+    if (retry.ok) return decorate(retry, 'cache-prefix-no-tools')
   }
+
+  return decorate(result, built.mode)
 }
 
 /** 写一个 JSON 响应。 */
