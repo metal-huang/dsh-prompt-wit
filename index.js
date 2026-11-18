@@ -22,6 +22,9 @@
  * @module @local/dsh-prompt-wit
  */
 
+import { promises as fsp } from 'node:fs'
+import path from 'node:path'
+
 /** 硬依赖服务：`llm`（发请求）与 `webServer`（回环路由）。 */
 export const inject = ['webServer', 'llm']
 
@@ -80,6 +83,7 @@ export function buildInstruction(draft, styleId, opts = {}) {
     '3. 事实保真：草稿中的数字、版本号、文件路径、URL、引号内的文字、代码标识符必须逐字保留；不得新增草稿没有提到的技术、库、版本或额外要求。',
     '4. 不要丢掉原意，也不要把它改成另一个任务。',
     '5. 也不要只是把草稿原样复述一遍——要实质地改写得更清晰可用。',
+    '6. 严格禁止输出任何解释、备注、评论、思考过程，以及"以下是／改写后／（备注…）"之类的话；你唯一的输出就是那一段改写后的提示词正文，一个字都不要多。',
     '',
     style,
     '',
@@ -445,10 +449,29 @@ function textFromBlocks(blocks) {
 }
 
 /**
+ * best-effort 删除一个已结束子会话的落盘文件（减少磁盘痕迹）。
+ * sessionPersistence 无删除接口，只能经 stat 取到文件路径后硬删该子会话目录；
+ * 失败一律吞掉——清理是附加好处，不能影响润色结果。
+ */
+async function cleanupChildSession(ctx, childId) {
+  try {
+    const pers = ctx.get('sessionPersistence')
+    if (!pers?.stat || childId === undefined) return
+    const snap = await pers.stat(childId)
+    const loc = snap?.location?.path
+    if (typeof loc === 'string' && loc.length > 0) {
+      await fsp.rm(path.dirname(loc), { recursive: true, force: true })
+    }
+  } catch {
+    /* 删不掉就留着，不影响结果 */
+  }
+}
+
+/**
  * 跑一个子代理并返回它的最终文本。子代理是真正的 agent 循环——工具会被自动执行，
  * 直到它产出最终 assistant 文本；结果只回传子自己的输出。
  */
-async function runSubagent(ctx, subagents, providerName, parentAgent, instruction, signal) {
+async function runSubagent(ctx, subagents, providerName, parentAgent, instruction, signal, cleanup) {
   const started = await subagents.startActivation({
     provider: providerName,
     label: '妙思润色',
@@ -472,6 +495,7 @@ async function runSubagent(ctx, subagents, providerName, parentAgent, instructio
     } catch {
       /* 释放失败不影响结果 */
     }
+    if (cleanup === true) await cleanupChildSession(ctx, started.childId)
   }
 }
 
@@ -479,8 +503,9 @@ async function runSubagent(ctx, subagents, providerName, parentAgent, instructio
  * 子代理路径：fork 子会话带父上下文 + 完整工具循环，把草稿改写为最终提示词；保真失败纠正重试一次。
  */
 async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal, options) {
+  const cleanup = options.cleanupChildSession !== false
   const instruction = buildInstruction(draft, styleId, { allowTools: true })
-  const first = await runSubagent(ctx, fork.subagents, fork.provider, parentAgent, instruction, signal)
+  const first = await runSubagent(ctx, fork.subagents, fork.provider, parentAgent, instruction, signal, cleanup)
   if (!first.ok) return first
   if (!options.fidelityGuard) return { ok: true, text: first.text, fidelity: 'skipped' }
   const check = fidelityCheck(draft, first.text)
@@ -492,6 +517,7 @@ async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal,
     parentAgent,
     `${instruction}\n\n${correctionNote(draft, check)}`,
     signal,
+    cleanup,
   )
   if (!retry.ok) return retry
   if (!fidelityCheck(draft, retry.text).ok) {
@@ -561,6 +587,7 @@ function normalizeConfig(config) {
     fidelityGuard: c.fidelityGuard !== false,
     rateLimitPerMinute: Number.isFinite(c.rateLimitPerMinute) ? c.rateLimitPerMinute : 20,
     useSubagent: c.useSubagent !== false,
+    cleanupChildSession: c.cleanupChildSession !== false,
   }
 }
 

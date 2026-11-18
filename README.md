@@ -13,6 +13,6 @@
 
 ## 状态
 
-**MVP 已实现（Host 旁路调用 + Client 输入框按钮），纯函数自测通过；尚未安装进 profile、尚未在 0.2.2-rc.3 上实测缓存命中与会话日志不变。**
+**MVP 已定稿并装进 desktop profile 真机跑通：采用「fork 子代理」路线**（子会话带父上下文 + 完整工具循环，只回子输出；自动删子会话文件）。主对话不新增消息/turn，只留 1 条 `subagent/catalog` 记账。详见 [docs/LIVE-TEST-FINDINGS.md](docs/LIVE-TEST-FINDINGS.md)。
 
 > 社区/个人项目，与 DeepSeek 官方无关。
