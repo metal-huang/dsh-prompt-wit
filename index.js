@@ -58,22 +58,28 @@ export function pickStyle(value) {
 }
 
 /**
- * 组装追加在完整会话前缀之后的「润色指令 + 草稿」文本。
+ * 组装润色指令 + 草稿。
  * @param {string} draft - 用户当前草稿。
  * @param {string} styleId - 风格 id。
- * @returns {string} 追加的 user 消息正文。
+ * @param {{ allowTools?: boolean }} [opts] - allowTools=false 时严禁调用工具（降级一次性调用）；true 时允许只查资料补上下文。
+ * @returns {string} user 消息正文。
  */
-export function buildInstruction(draft, styleId) {
+export function buildInstruction(draft, styleId, opts = {}) {
   const style = STYLES[pickStyle(styleId)]
+  const toolLine =
+    opts.allowTools === true
+      ? '1. 你可以先用工具（读文件/搜索等）查资料补足必要上下文，但**不要改动或执行草稿里的任务本身**；查完后只输出改写后的提示词正文。'
+      : '1. 只输出改写后的提示词正文；不要解释、不要加标题或代码围栏、不要复述草稿、不要回答或执行草稿里的请求、不要调用任何工具。'
   return [
     '【妙思 · 提示词润色】',
     '下面「草稿」是我准备发给 AI 助手的一段话。请把它改写成一个更清晰、更具体、更可执行的提示词。',
     '',
     '硬性要求：',
-    '1. 只输出改写后的提示词正文；不要解释、不要加标题或代码围栏、不要复述草稿、不要回答或执行草稿里的请求、不要调用任何工具。',
+    toolLine,
     '2. 保持语言一致：草稿是中文就输出中文，是英文就输出英文；中英混排就保持自然的混排，不要翻译。',
     '3. 事实保真：草稿中的数字、版本号、文件路径、URL、引号内的文字、代码标识符必须逐字保留；不得新增草稿没有提到的技术、库、版本或额外要求。',
     '4. 不要丢掉原意，也不要把它改成另一个任务。',
+    '5. 也不要只是把草稿原样复述一遍——要实质地改写得更清晰可用。',
     '',
     style,
     '',
@@ -402,9 +408,101 @@ async function runGuarded(ctx, request, draft, styleId, options, signal) {
   return { ok: true, text: retry.text, fidelity: 'corrected', usage: retry.usage }
 }
 
+/** 当前会话的父 Agent（拿不到返回 undefined）。 */
+function parentAgentOf(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+  try {
+    return ctx.get('agents')?.get?.(sessionId) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * 一次完整的润色：拼请求 → 调模型 → 保真校验（失败纠正重试一次）。
- * @returns 结果对象，`ok: true` 时含 text / style / mode / fidelity / usage。
+ * fork 子代理是否可用。返回 `{ subagents, provider }` 或 undefined。
+ * 优先 `fork`（带父已完成轮次上下文），退化到 `spawn`（无父上下文）。
+ */
+function forkSubagentAvailable(ctx) {
+  try {
+    const subagents = ctx.get('subagents')
+    if (!subagents || typeof subagents.startActivation !== 'function') return undefined
+    for (const name of ['fork', 'spawn']) {
+      if (subagents.getProvider?.(name) !== undefined) return { subagents, provider: name }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 从 SubagentResult.output（ContentBlock[]）拼出文本。 */
+function textFromBlocks(blocks) {
+  if (!Array.isArray(blocks)) return ''
+  return blocks
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('')
+}
+
+/**
+ * 跑一个子代理并返回它的最终文本。子代理是真正的 agent 循环——工具会被自动执行，
+ * 直到它产出最终 assistant 文本；结果只回传子自己的输出。
+ */
+async function runSubagent(ctx, subagents, providerName, parentAgent, instruction, signal) {
+  const started = await subagents.startActivation({
+    provider: providerName,
+    label: '妙思润色',
+    prompt: [{ type: 'text', text: instruction }],
+    parent: parentAgent,
+    delivery: 'caller',
+    signal,
+  })
+  try {
+    const result = await started.result
+    const stop = result?.stopReason
+    if (stop !== undefined && stop !== 'completed') {
+      return { ok: false, code: `subagent_${stop}`, error: result?.diagnostic || `子代理结束：${stop}` }
+    }
+    const text = cleanResult(textFromBlocks(result?.output))
+    if (text === '') return { ok: false, code: 'empty_result', error: '子代理没有返回文本' }
+    return { ok: true, text }
+  } finally {
+    try {
+      await started.dispose()
+    } catch {
+      /* 释放失败不影响结果 */
+    }
+  }
+}
+
+/**
+ * 子代理路径：fork 子会话带父上下文 + 完整工具循环，把草稿改写为最终提示词；保真失败纠正重试一次。
+ */
+async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal, options) {
+  const instruction = buildInstruction(draft, styleId, { allowTools: true })
+  const first = await runSubagent(ctx, fork.subagents, fork.provider, parentAgent, instruction, signal)
+  if (!first.ok) return first
+  if (!options.fidelityGuard) return { ok: true, text: first.text, fidelity: 'skipped' }
+  const check = fidelityCheck(draft, first.text)
+  if (check.ok) return { ok: true, text: first.text, fidelity: 'ok' }
+  const retry = await runSubagent(
+    ctx,
+    fork.subagents,
+    fork.provider,
+    parentAgent,
+    `${instruction}\n\n${correctionNote(draft, check)}`,
+    signal,
+  )
+  if (!retry.ok) return retry
+  if (!fidelityCheck(draft, retry.text).ok) {
+    return { ok: false, code: 'fidelity_failed', error: '改写没有逐字保留原文事实，草稿保持不变' }
+  }
+  return { ok: true, text: retry.text, fidelity: 'corrected' }
+}
+
+/**
+ * 一次完整的润色：优先走 fork 子代理（带父上下文 + 工具）；不可用时退回一次性旁路调用。
+ * @returns 结果对象，`ok: true` 时含 text / style / mode / fidelity。
  */
 async function polish(ctx, request, signal, options) {
   const draft = typeof request.text === 'string' ? request.text : ''
@@ -414,31 +512,33 @@ async function polish(ctx, request, signal, options) {
   }
   const styleId = pickStyle(request.style)
   const session = sessionOf(ctx, request.sessionId)
-  const built = buildPolishRequest(ctx, session, request, draft, styleId, signal)
-  if (built.error !== undefined) return built.error
+  const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
+  const displayProvider = header?.config?.provider
+  const displayModel = header?.config?.model
+  const decorate = (res, mode) => ({ ...res, style: styleId, mode, provider: displayProvider, model: displayModel })
 
-  const decorate = (res, mode) => ({
-    ...res,
-    style: styleId,
-    mode,
-    provider: built.provider,
-    model: built.model,
-  })
-
-  const result = await runGuarded(ctx, built.request, draft, styleId, options, signal)
-
-  // 模型在本该返回文本时却选择了调用工具（agentic 前缀 + tools 的副作用）：
-  // 去掉 tools / toolHistory 再试一次——消息前缀不变（仍尽量命中缓存），但迫使它只输出文本。
-  if (!result.ok && built.mode === 'cache-prefix' && (result.code === 'tool_calls' || result.code === 'empty_result')) {
-    const noToolRequest = { ...built.request }
-    delete noToolRequest.tools
-    delete noToolRequest.toolHistory
-    const retry = await runGuarded(ctx, noToolRequest, draft, styleId, options, signal)
-    if (retry.ok) return decorate(retry, 'cache-prefix-no-tools')
+  // 路径 1：fork 子代理（真 agent 循环、带工具、带父上下文）。
+  if (options.useSubagent !== false) {
+    const parentAgent = parentAgentOf(ctx, request.sessionId)
+    const fork = parentAgent ? forkSubagentAvailable(ctx) : undefined
+    if (parentAgent && fork) {
+      try {
+        return decorate(await polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal, options), `subagent-${fork.provider}`)
+      } catch (error) {
+        // 子代理起不来（深度限制/服务抖动）就退回一次性调用，不让用户白点。
+        const message = error instanceof Error ? error.message : String(error)
+        ctx.logger?.warn?.(`prompt-wit: subagent path failed, falling back to one-shot: ${message}`)
+      }
+    }
   }
 
+  // 路径 2：一次性旁路调用（无父上下文 / 无子代理服务时）。
+  const built = buildPolishRequest(ctx, session, request, draft, styleId, signal)
+  if (built.error !== undefined) return built.error
+  const result = await runGuarded(ctx, built.request, draft, styleId, options, signal)
   return decorate(result, built.mode)
 }
+
 
 /** 写一个 JSON 响应。 */
 function sendJson(res, status, value) {
@@ -460,6 +560,7 @@ function normalizeConfig(config) {
     timeoutMs: Number.isFinite(c.timeoutMs) ? c.timeoutMs : DEFAULT_TIMEOUT_MS,
     fidelityGuard: c.fidelityGuard !== false,
     rateLimitPerMinute: Number.isFinite(c.rateLimitPerMinute) ? c.rateLimitPerMinute : 20,
+    useSubagent: c.useSubagent !== false,
   }
 }
 
