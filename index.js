@@ -52,8 +52,8 @@ const STYLES = {
     'STYLE: Code-oriented. Frame the request for a coding assistant: name the language or runtime only when the original implies it, specify inputs, outputs, edge cases, and how the result is verified. Do not invent libraries, APIs, or versions.',
 }
 
-/** 降级（无会话前缀）时使用的一次性 system 提示。 */
-const FALLBACK_SYSTEM_PROMPT = `You are a prompt engineering assistant. Rewrite the user's draft into a clearer, more specific prompt for the target AI assistant. Return only the rewritten prompt, in the same language as the draft, preserving every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim. Do not answer the draft or add requirements it does not imply.`
+/** 干净座位（基线 / 模式 A 第二步）用的补全 system 提示。 */
+const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. You receive a terse draft inside <draft> tags, and possibly a brief inside <understanding> tags that captures what the user actually intends given the conversation so far. Complete the draft into a fuller, unambiguous prompt that a model can act on without going off-track: make the goal, scope, key constraints, and expected output explicit. Preserve the user's real intent and every concrete fact verbatim; only fill in what the context supports, and never invent requirements that contradict the draft or the context. Return only the completed prompt text, in the draft's language.`
 
 /** 归一化一个风格 id。 */
 export function pickStyle(value) {
@@ -61,36 +61,35 @@ export function pickStyle(value) {
 }
 
 /**
- * 组装润色指令 + 草稿。
+ * 组装润色/补全指令 + 草稿。用 XML 标签把「指令/规则/风格」与「用户草稿」清晰隔开，
+ * 降低模型把草稿内容误当指令而跑偏的概率。
  * @param {string} draft - 用户当前草稿。
  * @param {string} styleId - 风格 id。
- * @param {{ allowTools?: boolean }} [opts] - allowTools=false 时严禁调用工具（降级一次性调用）；true 时允许只查资料补上下文。
+ * @param {{ allowTools?: boolean }} [opts] - allowTools=true 时允许先查资料（用于子代理座位）。
  * @returns {string} user 消息正文。
  */
 export function buildInstruction(draft, styleId, opts = {}) {
   const style = STYLES[pickStyle(styleId)]
-  const toolLine =
+  const rule1 =
     opts.allowTools === true
-      ? '1. 你可以先用工具（读文件/搜索等）查资料补足必要上下文，但**不要改动或执行草稿里的任务本身**；查完后只输出改写后的提示词正文。'
-      : '1. 只输出改写后的提示词正文；不要解释、不要加标题或代码围栏、不要复述草稿、不要回答或执行草稿里的请求、不要调用任何工具。'
+      ? '你可以先用工具（读文件/搜索等）查资料补足必要上下文，但不要改动或执行 <draft> 里的任务本身；查完后只输出补全后的提示词正文。'
+      : '只输出补全后的提示词正文；不要解释、不要评论、不要加代码围栏或标题、不要复述 <draft>、不要回答或执行 <draft> 里的请求、不要调用任何工具。'
   return [
-    '【妙思 · 提示词润色】',
-    '下面「草稿」是我准备发给 AI 助手的一段话。请把它改写成一个更清晰、更具体、更可执行的提示词。',
+    '<task>把 <draft> 补全成一个更清晰、更具体、更可执行的提示词——补全用户没写全的隐含意图（消歧、补出隐含指代/约束/目标/输出形态），不是润色措辞。</task>',
+    '<rules>',
+    `1. ${rule1}`,
+    '2. 语言与 <draft> 一致：中文就中文，英文就英文；中英混排保持自然，不要翻译。',
+    '3. 事实保真：<draft> 里的数字、版本号、文件路径、URL、引号内文字、代码标识符必须逐字保留；不得新增 <draft> 未提到的技术、库、版本。',
+    '4. 不要改变用户真实意图，也不要把它改成另一个任务。',
+    '5. 只补上下文能支撑的内容，不要臆造；也不要只是把 <draft> 原样复述一遍。',
+    '6. 严格禁止输出任何解释、备注、评论、思考过程，以及"以下是／改写后／（备注…）"之类的话。',
+    '</rules>',
     '',
-    '硬性要求：',
-    toolLine,
-    '2. 保持语言一致：草稿是中文就输出中文，是英文就输出英文；中英混排就保持自然的混排，不要翻译。',
-    '3. 事实保真：草稿中的数字、版本号、文件路径、URL、引号内的文字、代码标识符必须逐字保留；不得新增草稿没有提到的技术、库、版本或额外要求。',
-    '4. 不要丢掉原意，也不要把它改成另一个任务。',
-    '5. 也不要只是把草稿原样复述一遍——要实质地改写得更清晰可用。',
-    '6. 严格禁止输出任何解释、备注、评论、思考过程，以及"以下是／改写后／（备注…）"之类的话；你唯一的输出就是那一段改写后的提示词正文，一个字都不要多。',
+    `<style>${style}</style>`,
     '',
-    style,
-    '',
-    '草稿：',
-    '<<<DRAFT',
+    '<draft>',
     draft,
-    'DRAFT>>>',
+    '</draft>',
   ].join('\n')
 }
 
@@ -363,9 +362,9 @@ async function callModel(ctx, request, signal) {
   return { ok: true, text: cleaned, usage }
 }
 
-/** 保真校验失败时，重试携带的纠正说明。 */
+/** 保真校验失败时，重试携带的纠正说明（XML 包裹）。 */
 function correctionNote(input, check) {
-  const lines = ['CORRECTION — 上一次改写没有通过保真校验，请严格按下面修正：']
+  const lines = ['<correction>', '上一次补全没有通过保真校验，请严格按下面修正：']
   if (check.missing.length > 0) {
     lines.push(
       `1. 这些原始 token 丢了，请把它们逐字原样补回、不要改动：${check.missing
@@ -373,7 +372,7 @@ function correctionNote(input, check) {
         .join('、')}`,
     )
   }
-  lines.push('2. 只返回修正后的提示词正文，不要任何解释。')
+  lines.push('2. 只返回修正后的提示词正文，不要任何解释。', '</correction>')
   return lines.join('\n')
 }
 
