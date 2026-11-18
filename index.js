@@ -52,8 +52,8 @@ const STYLES = {
     'STYLE: Code-oriented. Frame the request for a coding assistant: name the language or runtime only when the original implies it, specify inputs, outputs, edge cases, and how the result is verified. Do not invent libraries, APIs, or versions.',
 }
 
-/** 干净座位（基线 / 模式 A 第二步）用的补全 system 提示。 */
-const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. You receive a terse draft inside <user_original_instruction> tags, and possibly a brief inside <understanding> tags that captures what the user actually intends given the conversation so far. Complete the draft into a fuller, unambiguous prompt that a model can act on without going off-track: make the goal, scope, key constraints, and expected output explicit. Preserve the user's real intent and every concrete fact verbatim; only fill in what the context supports, and never invent requirements that contradict the draft or the context. Return only the completed prompt text, in the draft's language.`
+/** 干净座位（基线 / 模式 A 第二步）用的 system 提示——角色与动机放这里（不是塞进 user 消息）。 */
+const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. Your job is to turn a user's terse, possibly incomplete raw instruction (inside <user_original_instruction> tags, with an optional <understanding> brief) into a fuller, unambiguous prompt that another AI can act on without going off-track. You never perform the task yourself; you only write the instruction for it. Users often under-specify, so the literal words may not match their real intent — use the conversation context to fill in what they implied. Make the goal, scope, key constraints, and expected output explicit. Preserve the user's real intent and every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim; only fill in what the context supports, and never invent requirements that contradict the draft or the context. Return only the completed prompt text, in the draft's language.`
 
 /** 归一化一个风格 id。 */
 export function pickStyle(value) {
@@ -79,14 +79,7 @@ function modeContext(mode, allowTools) {
 export function buildInstruction(draft, styleId, opts = {}) {
   const style = STYLES[pickStyle(styleId)]
   return [
-    '<role>',
-    '你是一个「提示词补全器」：把用户一句简短、可能不完整的原始指令，补全成一段完整、明确、另一个 AI 可以直接照做而不跑偏的提示词。',
-    '你不执行任务本身；你只负责写出"让 AI 去做这个任务"的那段提示词。',
-    '</role>',
-    '',
-    '<why>',
-    '用户常懒得把话说全，字面意思 ≠ 真实意图；下游 AI 若照字面就开干，很容易跑偏。你的价值是用上下文补出用户没说、但显然需要的信息，消除歧义后表达成完整提示词。',
-    '</why>',
+    '<task>请帮我做一件事：把下面这段「用户原始指令」补全成一段完整、明确、能让另一个 AI 直接照做而不跑偏的提示词。你只做这一件事——不要执行原始指令本身。</task>',
     '',
     `<context>${modeContext(opts.mode, opts.allowTools)}</context>`,
     '',
