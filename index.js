@@ -1,19 +1,21 @@
 /**
  * 妙思 Prompt Wit — Host half.
  *
- * 一条本机回环 HTTP 路由，把输入框草稿改写成一个更清晰的提示词。
+ * 一条本机回环 HTTP 路由，把输入框的简略草稿「补全」成一段完整、明确的提示词。
+ * 核心是「补全」不是「改写」：用上下文先理解真实意图，再补全。
  *
- * 核心做法（照抄 dsh-agent-loop 的发请求拼装，见 docs/DESIGN.md §5）：
- *   - `messages = session.deriveMessages()`（system-role 头 + 完整历史，就是主会话
- *     下次请求的前缀），末尾再追加一条「润色指令 + 草稿」的 user 消息；
- *   - `config / tools / toolHistory` 直接取 `session.requestHeader()` /
- *     `session.toolHistory()` 现成的，不重新推导 → 前缀逐字一致；
- *   - `ctx.llm.stream()` 发出；**不 `session.append`、不新增 turn**。
- *   于是这次调用既复用了完整上下文，又天然命中 DeepSeek 的前缀缓存，还不脏主会话。
+ * 默认路径（两步，见 docs/PROMPTS.md / REQUIREMENTS §3-A）：
+ *   1) 理解步：`messages = session.deriveMessages()` + 一条"只讲理解、不带工具"的 user 消息，
+ *      用同一 provider/model 发 `ctx.llm.stream()`，拿到"理解"；
+ *   2) 补全步：干净座位（FALLBACK_SYSTEM_PROMPT + 带 <understanding> 的 user 消息）据理解补全，
+ *      产出最终提示词。
+ *   全程 **不 `session.append`、不新增 turn**，不脏主会话。
+ * 无会话时退回干净座位一次性基线；全权限 fork 子代理默认关闭（安全红线）。
  *
- * 行为与外层工具（dsh-prompt-polish 等）一致：风格档位、事实保真校验（不合格
- * 纠正重试一次）、生成中可取消、结果回填草稿可一键回退。路由由 GUI 同一个
- * `webServer` 提供，浏览器同源调用，无需额外凭据。
+ * 其它：风格档位、事实保真校验（不合格纠正重试一次）、生成中可取消、结果回填可一键回退、
+ * 草稿 XML 转义防注入、同会话仅 1 个在途补全。路由由 GUI 同一个 `webServer` 提供，浏览器同源调用。
+ *
+ * 行为与外层工具（dsh-prompt-polish 等）一致；路由由 GUI 同一个 `webServer` 提供，无需额外凭据。
  *
  * 本模块刻意不从 harness 包里 import：workspace 安装的 bundle 解析裸导入是相对
  * workspace 而非运行安装的，所以这里只用 `llm` / `webServer` 服务文档化的普通
@@ -379,11 +381,13 @@ function buildStep2Request(ctx, session, request, draft, styleId, understanding,
   if (selection === undefined) {
     return { error: { ok: false, code: 'no_model', error: '当前会话还没有可用模型，无法补全' } }
   }
+  const hasUnderstanding = typeof understanding === 'string' && understanding.trim() !== ''
   const req = {
     provider: selection.provider,
     model: selection.model,
     ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
-    messages: [instructionMessage(draft, styleId, 'step2', understanding)],
+    // 理解步失败时没有 understanding，就按"仅凭草稿补全"的 baseline 座位话术，避免说"见 <understanding>"却无此块。
+    messages: [instructionMessage(draft, styleId, hasUnderstanding ? 'step2' : 'baseline', understanding)],
     system: FALLBACK_SYSTEM_PROMPT,
     ...(session?.id === undefined ? {} : { sessionId: session.id }),
     signal,
