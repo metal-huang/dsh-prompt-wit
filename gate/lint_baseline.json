@@ -1,0 +1,8 @@
+{
+  "max_warnings": 16,
+  "tool_version": "9.39.4",
+  "scan_args": [
+    "eslint",
+    "."
+  ]
+}

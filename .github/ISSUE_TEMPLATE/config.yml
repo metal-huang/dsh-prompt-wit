@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Read the README first
+    url: https://github.com/local/dsh-prompt-wit#readme
+    about: Install, usage, requirements, and development commands.
+  - name: Product and design notes
+    url: https://github.com/local/dsh-prompt-wit/tree/main/docs
+    about: Requirements, design, prompts, and comparison notes.

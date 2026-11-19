@@ -1,20 +1,84 @@
-# 妙思 Prompt Wit
+# dsh-prompt-wit / 妙思
 
-给 DeepSeek Harness（DSH）输入框用的**提示词补全**插件。
+[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
+[![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-一句话：点一下输入框右侧的「妙思」，它结合当前会话上下文，先理解你随手写的**简略草稿**真实想要什么，再把它**补全**成一段完整、明确、不会让模型跑偏的提示词并回填，可一键回退——不写主会话日志、不新增 turn。
+English · [中文说明](README.zh-CN.md)
 
-## 接手从这里看
+**Completion, not rewriting.** A single button in the DeepSeek Harness composer
+turns a terse draft into a complete, unambiguous prompt that another AI can act
+on without going off-track — using the current session's own context, filling the
+draft back in place, and reverting in one click.
 
-- **现状与下一步**：[docs/HANDOFF.md](docs/HANDOFF.md)（新会话先读这份）
-- 需求（三模式 + 安全红线）：[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)
-- 提示词模板：[docs/PROMPTS.md](docs/PROMPTS.md)
-- 对抗审查与修复：[docs/REVIEW-FIXES.md](docs/REVIEW-FIXES.md)
-- 技术方案：[docs/DESIGN.md](docs/DESIGN.md)
-- 参考资料：[.reference/SOURCES.md](.reference/SOURCES.md)
+The value is disambiguation: resolve "it / this / the thing above", infer the
+constraints and output shape the draft leaves implicit, and keep every concrete
+fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim.
 
-## 状态
+## What it does
 
-**⚠️ 目前禁用、待真机实测。** 默认走「两步：理解→补全」（主上下文只做理解、不带工具 → 干净座位据理解补全）；全权限 fork 子代理默认关闭（红线）。此前 fork 方案真机实测曾跑偏，详见 [docs/LIVE-TEST-FINDINGS.md](docs/LIVE-TEST-FINDINGS.md)；审查修复见 [docs/REVIEW-FIXES.md](docs/REVIEW-FIXES.md)。
+- **One button, two routes.** Left-click completes the draft. The default is
+  **two-step**: first read the full session context and write down an
+  *understanding* of what you really want, then complete the prompt in a clean
+  seat that is not dragged by the whole conversation. Right-click switches to
+  **one-step** (main seat, full context, single call — faster, but easier to be
+  pulled off-track on the same topic).
+- **Four styles.** Balanced / concise / detailed / code, picked from the same
+  right-click menu and remembered across reloads.
+- **A/B switch.** The right-click menu has a *Completion mode* group: two-step
+  (better) or one-step (faster). Default is two-step.
+- **Revert in one click.** The result is written back as a draft; the button
+  turns into a revert arrow. Editing the draft afterwards drops the backup.
+- **Fidelity guard.** Numbers, versions, paths, URLs, quoted text, and code
+  identifiers must survive verbatim; a failed check triggers one correction
+  retry, and still failing leaves the draft untouched.
+- **Never dirties the main session.** No appended messages, no new turn, no
+  compaction — the completion runs as a side call.
+- **Cancel while generating.** Click again to cancel; the draft is restored.
 
-> 社区/个人项目，与 DeepSeek 官方无关。
+The full-access fork-subagent route (mode C) exists but ships **off by
+default** — it is a genuine agent loop with tools, and only safe after a
+read-only downgrade that has not landed.
+
+## Requirements
+
+- DeepSeek Harness (desktop or web profile). The same build works in both.
+
+## Install
+
+```bash
+git clone <repository-url>
+cd dsh-prompt-wit
+npm install          # repo tooling + workspace, installs husky hooks
+npm run build        # produces packages/dsh-prompt-wit/client.js
+dsh plugin add "$PWD/packages/dsh-prompt-wit"
+```
+
+Restart the app (or reload the web page). The button appears at the right of the
+composer, before the send button.
+
+## Development
+
+```bash
+npm install          # repo tooling + workspace
+npm run check        # lint + duplication + format + tests
+npm run build        # rebuild the client artifact
+npm run release      # publish a snapshot for the desktop profile
+```
+
+`packages/dsh-prompt-wit/src/client.js` is the hand-written client source; the
+prompt templates live in `packages/dsh-prompt-wit/src/prompts/`. The build writes
+`packages/dsh-prompt-wit/client.js`, which is generated and not tracked by git.
+Never edit it by hand.
+
+See [AGENTS.md](AGENTS.md) for the repository rules and [docs/](docs) for the
+product and design notes.
+
+## Contributing
+
+Bug fixes and documentation are welcome. Features, behaviour changes, new
+defaults, and new dependencies need an issue first — the full rules are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

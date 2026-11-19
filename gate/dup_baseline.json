@@ -1,0 +1,15 @@
+{
+  "clones": 3,
+  "lines": 23,
+  "percentage": 1.06,
+  "tool_version": "5",
+  "scan_args": [
+    "jscpd",
+    "packages/dsh-prompt-wit/src",
+    "packages/dsh-prompt-wit/index.js",
+    "packages/dsh-prompt-wit/build.mjs",
+    "gate",
+    "--min-tokens",
+    "50"
+  ]
+}

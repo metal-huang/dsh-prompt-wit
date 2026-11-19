@@ -1,0 +1,37 @@
+{
+  "name": "@local/dsh-prompt-wit",
+  "version": "0.4.3",
+  "private": true,
+  "type": "module",
+  "description": "妙思 Prompt Wit — context-aware prompt polish for the DeepSeek Harness composer that reuses the session's cache-warm prefix without dirtying the main session.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "src/prompts/system.js",
+    "src/prompts/instruction.js",
+    "src/prompts/understanding.js"
+  ],
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

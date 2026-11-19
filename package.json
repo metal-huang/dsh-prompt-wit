@@ -1,32 +1,32 @@
 {
-  "name": "@local/dsh-prompt-wit",
-  "version": "0.4.1",
+  "name": "dsh-prompt-wit-workspace",
   "private": true,
   "type": "module",
-  "description": "妙思 Prompt Wit — context-aware prompt polish for the DeepSeek Harness composer that reuses the session's cache-warm prefix without dirtying the main session.",
-  "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
-    "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
-  },
-  "files": [
-    "index.js",
-    "client.js",
-    "cordis.patch.yml",
-    "locale/*.json",
-    "docs",
-    "icon.svg"
+  "description": "Repository root for the dsh-prompt-wit plugin: workspace, gate toolchain and release snapshot.",
+  "workspaces": [
+    "packages/*"
   ],
-  "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-locale"
-      ]
-    }
+  "scripts": {
+    "prepare": "husky",
+    "lint": "node gate/lint_runner.mjs",
+    "format": "prettier --write \"packages/*/src/**/*.{js,mjs}\" \"packages/*/*.{js,mjs}\" \"gate/**/*.mjs\" \"scripts/**/*.mjs\" \"test/**/*.js\"",
+    "format:check": "node gate/format_check.mjs",
+    "dup:check": "node gate/dup_check.mjs",
+    "check:fast": "npm run lint && npm run dup:check && npm run format:check",
+    "test": "node --test \"test/**/*.test.js\"",
+    "check": "npm run check:fast && npm test",
+    "build": "node gate/build_plugin.mjs",
+    "release": "node scripts/release.mjs",
+    "check:full": "npm run check && npm run build",
+    "ratchet:tighten": "node gate/ratchet_tighten.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "eslint": "^9.0.0",
+    "eslint-config-prettier": "^10.0.0",
+    "globals": "^15.0.0",
+    "husky": "^9.1.0",
+    "jscpd": "^5.0.0",
+    "prettier": "^3.3.0"
   }
 }

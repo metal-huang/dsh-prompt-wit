@@ -288,7 +288,12 @@ window.__ModuleLoader__.load({
             setStatus('idle')
             return
           }
-          if (response.ok && payload?.ok === true && typeof payload.text === 'string' && payload.text.trim() !== '') {
+          if (
+            response.ok &&
+            payload?.ok === true &&
+            typeof payload.text === 'string' &&
+            payload.text.trim() !== ''
+          ) {
             awaitingApplyRef.current = true
             setDraft(payload.text)
             setBackup({ before: original, after: payload.text })
