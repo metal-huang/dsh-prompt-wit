@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-prompt-wit",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "type": "module",
   "description": "妙思 Prompt Wit — context-aware prompt polish for the DeepSeek Harness composer that reuses the session's cache-warm prefix without dirtying the main session.",

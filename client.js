@@ -26,6 +26,10 @@ window.__ModuleLoader__.load({
     const STYLE_KEY = 'dsh-prompt-wit.style'
     /** 菜单顺序；第一项为默认。 */
     const STYLE_ORDER = ['balanced', 'concise', 'detailed', 'code']
+    /** 所选补全方式（A 两步 / B 一步）跨刷新保留。 */
+    const MODE_KEY = 'dsh-prompt-wit.mode'
+    /** 补全方式顺序；第一项为默认（两步）。 */
+    const MODE_ORDER = ['two-step', 'one-step']
 
     const CSS = `
 .dsh-pw-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -143,6 +147,26 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function pickMode(value) {
+      return typeof value === 'string' && MODE_ORDER.includes(value) ? value : MODE_ORDER[0]
+    }
+
+    function readMode() {
+      try {
+        return pickMode(window.localStorage.getItem(MODE_KEY))
+      } catch {
+        return MODE_ORDER[0]
+      }
+    }
+
+    function writeMode(modeId) {
+      try {
+        window.localStorage.setItem(MODE_KEY, modeId)
+      } catch {
+        /* 隐私模式/配额满：仅丢失偏好，不影响本次选择 */
+      }
+    }
+
     function PolishButton(props) {
       const { sessionId, useInput, inputActions, t } = props
       const draft = useInput((state) => state.draft)
@@ -152,6 +176,7 @@ window.__ModuleLoader__.load({
       const [errorMessage, setErrorMessage] = useState(undefined)
       const [backup, setBackup] = useState(undefined)
       const [styleId, setStyleId] = useState(readStyle)
+      const [modeId, setModeId] = useState(readMode)
       const [menuOpen, setMenuOpen] = useState(false)
       const controllerRef = useRef(undefined)
       const wrapRef = useRef(null)
@@ -228,6 +253,12 @@ window.__ModuleLoader__.load({
         setMenuOpen(false)
       }, [])
 
+      const chooseMode = useCallback((nextMode) => {
+        setModeId(nextMode)
+        writeMode(nextMode)
+        setMenuOpen(false)
+      }, [])
+
       const trigger = useCallback(async () => {
         if (typeof setDraft !== 'function') return
         const original = text
@@ -244,6 +275,7 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({
               text: original,
               style: styleId,
+              mode: modeId,
               ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
             }),
             signal: controller.signal,
@@ -275,7 +307,7 @@ window.__ModuleLoader__.load({
           setStatus('error')
           setErrorMessage(error instanceof Error ? error.message : String(error))
         }
-      }, [setDraft, text, sessionId, styleId, t])
+      }, [setDraft, text, sessionId, styleId, modeId, t])
 
       const cancel = useCallback(() => {
         controllerRef.current?.abort()
@@ -300,7 +332,12 @@ window.__ModuleLoader__.load({
 
       const styleLabel = t(`style.${styleId}`)
       const label =
-        errorMessage ?? (loading ? t('polishing') : reverting ? t('revert') : `${t('tooltip')} · ${styleLabel}`)
+        errorMessage ??
+        (loading
+          ? t('polishing')
+          : reverting
+            ? t('revert')
+            : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`)
       const disabled = loading ? false : busy || !hasContent
       const onClick = loading ? cancel : reverting ? revert : trigger
 
@@ -324,6 +361,23 @@ window.__ModuleLoader__.load({
                   },
                   h('span', { className: 'dsh-pw-check' }, id === styleId ? '✓' : ''),
                   h('span', null, t(`style.${id}`)),
+                ),
+              ),
+              h('div', { className: 'dsh-pw-menu-title' }, t('modeMenu')),
+              ...MODE_ORDER.map((id) =>
+                h(
+                  'button',
+                  {
+                    key: id,
+                    type: 'button',
+                    className: 'dsh-pw-item',
+                    role: 'menuitemradio',
+                    'aria-checked': id === modeId,
+                    'data-mode': id,
+                    onClick: () => chooseMode(id),
+                  },
+                  h('span', { className: 'dsh-pw-check' }, id === modeId ? '✓' : ''),
+                  h('span', null, t(`mode.${id}`)),
                 ),
               ),
             )
@@ -386,6 +440,9 @@ window.__ModuleLoader__.load({
                 'style.concise': '精简',
                 'style.detailed': '详细',
                 'style.code': '代码',
+                modeMenu: '补全方式',
+                'mode.two-step': '两步（更准）',
+                'mode.one-step': '一步（更快）',
               },
               en: {
                 tooltip: 'Prompt Wit · polish',
@@ -397,6 +454,9 @@ window.__ModuleLoader__.load({
                 'style.concise': 'Concise',
                 'style.detailed': 'Detailed',
                 'style.code': 'Code',
+                modeMenu: 'Completion mode',
+                'mode.two-step': 'Two-step (better)',
+                'mode.one-step': 'One-step (faster)',
               },
             }),
           'prompt-wit: dictionaries',

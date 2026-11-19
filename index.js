@@ -435,6 +435,28 @@ async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, o
 }
 
 /**
+ * 模式 B：主座位·一步——完整上下文 + 一条补全指令，一次调用直接出最终提示词。
+ * 座位是「主座位」：会话自身的 system 已在 deriveMessages 头部，故请求里**不加 `system`、不带 tools**
+ * （加 FALLBACK_SYSTEM_PROMPT 会与主人设打架）；也不做理解步，只发一次 `llm.stream`。
+ * 实测同主题草稿下易被上下文带偏，故不作默认（见 docs/REQUIREMENTS.md §3-B）。
+ */
+async function polishViaOneStep(ctx, session, request, draft, styleId, signal, options) {
+  const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
+  const selection = header?.config ?? chooseFallbackSelection(ctx, request)
+  if (selection === undefined) return { ok: false, code: 'no_model', error: '当前会话还没有可用模型，无法补全' }
+  const req = {
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+    messages: [...safeBoundaryMessages(session), instructionMessage(draft, styleId, 'one-step')],
+    sessionId: session.id,
+    signal,
+  }
+  const res = await runGuarded(ctx, req, draft, styleId, options, signal)
+  return { ...res, provider: selection.provider, model: selection.model, usedContext: true }
+}
+
+/**
  * 发一次调用并收集文本 + usage。
  * @returns {{ ok: true, text: string, usage?: object } | { ok: false, code: string, error: string }}
  */
@@ -696,7 +718,11 @@ async function polish(ctx, request, signal, options) {
   }
 
   // 默认路径：有会话 → 两步（理解→补全，安全、用上上下文）；无会话 → 干净座位基线。
+  // 客户端右键菜单可切到模式 B（一步）；默认（无 mode / 其它值）仍是两步。
   if (session !== undefined) {
+    if (request.mode === 'one-step') {
+      return decorate(await polishViaOneStep(ctx, session, request, draft, styleId, signal, options), 'one-step')
+    }
     return decorate(await polishViaTwoStep(ctx, session, request, draft, styleId, signal, options), 'two-step')
   }
   const built = buildPolishRequest(ctx, session, request, draft, styleId, signal)
