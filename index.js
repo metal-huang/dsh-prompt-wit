@@ -24,9 +24,6 @@
  * @module @local/dsh-prompt-wit
  */
 
-import { promises as fsp } from 'node:fs'
-import path from 'node:path'
-
 /** 硬依赖服务：`llm`（发请求）与 `webServer`（回环路由）。 */
 export const inject = ['webServer', 'llm']
 
@@ -581,21 +578,20 @@ function textFromBlocks(blocks) {
 }
 
 /**
- * best-effort 删除一个已结束子会话的落盘文件（减少磁盘痕迹）。
- * sessionPersistence 无删除接口，只能经 stat 取到文件路径后硬删该子会话目录；
- * 失败一律吞掉——清理是附加好处，不能影响润色结果。
+ * 收尾处理一个已结束的子会话。
+ * 注意：DSH 的 `subagent/catalog` 是**纯追加日志，无删除/遗忘 API**。硬删子会话文件会让主会话
+ * catalog 留下永久"unavailable"悬空登记（UI 报 subagent/not-found）。因此这里**绝不删文件**，
+ * 只尝试 `workspaceRegistry.archiveSession` 把子会话归档（隐藏出活动列表、但仍可读，不缺登记）。
+ * 失败一律吞掉——归档只是整理，不影响补全结果。
  */
-async function cleanupChildSession(ctx, childId) {
+async function retireChildSession(ctx, childId) {
   try {
-    const pers = ctx.get('sessionPersistence')
-    if (!pers?.stat || childId === undefined) return
-    const snap = await pers.stat(childId)
-    const loc = snap?.location?.path
-    if (typeof loc === 'string' && loc.length > 0) {
-      await fsp.rm(path.dirname(loc), { recursive: true, force: true })
+    const registry = ctx.get('workspaceRegistry')
+    if (typeof registry?.archiveSession === 'function' && childId !== undefined) {
+      await registry.archiveSession(childId)
     }
   } catch {
-    /* 删不掉就留着，不影响结果 */
+    /* 归档失败就留着，绝不删文件（避免制造悬空 catalog 登记） */
   }
 }
 
@@ -627,7 +623,7 @@ async function runSubagent(ctx, subagents, providerName, parentAgent, instructio
     } catch {
       /* 释放失败不影响结果 */
     }
-    if (cleanup === true) await cleanupChildSession(ctx, started.childId)
+    if (cleanup === true) await retireChildSession(ctx, started.childId)
   }
 }
 
@@ -635,7 +631,7 @@ async function runSubagent(ctx, subagents, providerName, parentAgent, instructio
  * 子代理路径：fork 子会话带父上下文 + 完整工具循环，把草稿改写为最终提示词；保真失败纠正重试一次。
  */
 async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal, options) {
-  const cleanup = options.cleanupChildSession !== false
+  const cleanup = options.retireChildSession !== false
   const instruction = buildInstruction(draft, styleId, { mode: 'subagent' })
   const first = await runSubagent(ctx, fork.subagents, fork.provider, parentAgent, instruction, signal, cleanup)
   if (!first.ok) return first
@@ -732,7 +728,8 @@ function normalizeConfig(config) {
     rateLimitPerMinute: Number.isFinite(c.rateLimitPerMinute) ? c.rateLimitPerMinute : 20,
     // 安全红线：全权限子代理默认关闭，必须显式 useSubagent:true 才走（且仍需先做只读降权改造）。
     useSubagent: c.useSubagent === true,
-    cleanupChildSession: c.cleanupChildSession !== false,
+    // 子代理收尾：只归档、绝不删文件（删文件会留下悬空的 subagent/catalog 登记）。
+    retireChildSession: c.retireChildSession !== false,
   }
 }
 
