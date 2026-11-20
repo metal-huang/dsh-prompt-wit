@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-pw-button:hover:not(:disabled) { background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
 .dsh-pw-button:active:not(:disabled) { opacity: 0.8; }
-.dsh-pw-button:disabled { opacity: 0.4; cursor: not-allowed; }
+.dsh-pw-button:disabled { opacity: 0.4; cursor: not-allowed; color: var(--dsw-alias-label-dimmed); }
 .dsh-pw-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .dsh-pw-button[data-state="loading"] { cursor: default; }
 .dsh-pw-button[data-state="revert"] { color: var(--dsw-alias-label-tertiary); }
@@ -54,13 +54,16 @@ window.__ModuleLoader__.load({
 .dsh-pw-menu {
   position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1100;
   display: flex; flex-direction: column; gap: 2px; min-width: 168px; padding: 4px;
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px;
-  background: var(--dsw-alias-bg-overlay);
+  border: 0; border-radius: var(--dsw-radius-lg, 16px);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%));
+  color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
 }
 .dsh-pw-menu-title { padding: 6px 8px 2px; color: var(--dsw-alias-label-tertiary); font-size: 11px; line-height: 16px; white-space: nowrap; }
 .dsh-pw-item {
-  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 6px;
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: var(--dsw-radius-md, 12px);
   background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px;
   line-height: 18px; text-align: left; white-space: nowrap; cursor: pointer;
 }
@@ -69,9 +72,10 @@ window.__ModuleLoader__.load({
 .dsh-pw-check { width: 14px; flex: none; text-align: center; }
 .dsh-pw-popover {
   position: fixed; z-index: 1200; width: 232px; padding: 8px 10px;
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
-  background-color: var(--dsw-alias-bg-layer-1);
-  background-image: linear-gradient(var(--dsw-alias-bg-overlay), var(--dsw-alias-bg-overlay));
+  border: 0; border-radius: var(--dsw-radius-lg, 16px);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%));
   color: var(--dsw-alias-label-secondary);
   font-size: 12px; line-height: 16px; pointer-events: none;
   box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
@@ -511,9 +515,8 @@ window.__ModuleLoader__.load({
               'data-dsh-prompt-wit': '',
               onClick,
               onContextMenu: (event) => {
+                // 右键不弹任何东西（不弹自定义菜单，也不弹浏览器原生菜单）。
                 event.preventDefault()
-                if (loading) return
-                setMenuOpen((open) => !open)
               },
               onKeyDown: (event) => {
                 if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
