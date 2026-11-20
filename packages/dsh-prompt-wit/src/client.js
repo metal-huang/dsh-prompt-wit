@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
 .dsh-pw-item[aria-checked="true"] { color: var(--dsw-alias-brand-primary); }
 .dsh-pw-check { width: 14px; flex: none; text-align: center; }
 .dsh-pw-popover {
-  position: fixed; z-index: 1200; width: 232px; padding: 8px 10px;
+  position: absolute; z-index: 1200; width: 232px; padding: 8px 10px;
   border: 0; border-radius: var(--dsw-radius-lg, 16px);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
@@ -80,6 +80,8 @@ window.__ModuleLoader__.load({
   font-size: 12px; line-height: 16px; pointer-events: none;
   box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
 }
+.dsh-pw-popover-left { right: calc(100% + 8px); }
+.dsh-pw-popover-right { left: calc(100% + 8px); }
 .dsh-pw-popover-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
 .dsh-pw-popover-title { color: var(--dsw-alias-label-primary); font-weight: 600; }
 .dsh-pw-popover-lv {
@@ -152,26 +154,19 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 量菜单在视口里的位置，算说明框的 fixed 坐标（left/top，px）。
-     * 用 position:fixed 渲染，避免被输入框祖先的 overflow 裁掉；默认放菜单左侧，
-     * 左侧放不下就翻到右侧，最后夹回视口内，避免贴边被截断。
+     * 算说明框相对 `.dsh-pw-wrap` 的 left/top（px）：贴着菜单左缘放；左边放不下就贴菜单右缘。
+     * 用 position:absolute（与菜单同一坐标系），避免被外层 filter/backdrop 当成包含块而错位/看不见；
+     * 按菜单 rect 而不是 wrap 计算，避免与向左展开的菜单重叠。
      */
     function popoverPlacement(wrapEl, menuEl) {
       if (!wrapEl || !menuEl) return undefined
-      const menu = menuEl.getBoundingClientRect()
+      const wrapRect = wrapEl.getBoundingClientRect()
+      const menuRect = menuEl.getBoundingClientRect()
       const W = 232
       const GAP = 8
-      const MARGIN = 8
-      const EST_H = 120
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      let left = menu.left - W - GAP
-      if (left < MARGIN) left = menu.right + GAP
-      if (left + W > vw - MARGIN) left = vw - MARGIN - W
-      if (left < MARGIN) left = MARGIN
-      let top = menu.top
-      if (top + EST_H > vh - MARGIN) top = vh - MARGIN - EST_H
-      if (top < MARGIN) top = MARGIN
+      let left = menuRect.left - wrapRect.left - W - GAP
+      if (left < 4) left = menuRect.right - wrapRect.left + GAP
+      const top = menuRect.top - wrapRect.top
       return { left: Math.round(left), top: Math.round(top) }
     }
 
