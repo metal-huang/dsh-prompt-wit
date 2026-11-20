@@ -359,6 +359,11 @@ window.__ModuleLoader__.load({
             setStatus('idle')
             return
           }
+          // 草稿已足够清晰、模型原样返回：不换成改写/回退态，草稿不动。
+          if (payload?.ok === true && payload.noChange === true) {
+            setStatus('idle')
+            return
+          }
           if (
             response.ok &&
             payload?.ok === true &&

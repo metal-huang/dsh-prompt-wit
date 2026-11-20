@@ -6,9 +6,11 @@
 English · [中文说明](README.zh-CN.md)
 
 **Completion, not rewriting.** A single button in the DeepSeek Harness composer
-turns a terse draft into a complete, unambiguous prompt that another AI can act
-on without going off-track — using the current session's own context, filling the
-draft back in place, and reverting in one click.
+completes a terse draft into **the next instruction you send to the AI in this
+same conversation**. The recipient already has the full preceding context, so it
+only fills the gaps and never restates background, facts, or decisions — giving
+you a shorter, sharper instruction, filled back in place and revertible in one
+click.
 
 The value is disambiguation: resolve "it / this / the thing above", infer the
 constraints and output shape the draft leaves implicit, and keep every concrete

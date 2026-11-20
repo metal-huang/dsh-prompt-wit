@@ -418,6 +418,47 @@ function correctionMessage(check) {
   }
 }
 
+const CLEAR_MIN_CHARS = 16
+const CLEAR_STRONG_CHARS = 40
+
+/**
+ * 草稿是否"已经足够清晰"的启发式：太长/太短都不算，中等长度要求有句末标点且有子句分隔。
+ * 只用于 runGuarded 放行"模型原样返回"的情形——清晰草稿原样返回是合法的，不算没补全。
+ */
+export function looksClearEnough(draft) {
+  const s = String(draft).trim()
+  if (s.length < CLEAR_MIN_CHARS) return false
+  if (s.length >= CLEAR_STRONG_CHARS) return true
+  // 中等长度：有句末标点且有子句分隔，视为说清了。
+  if (/[。！？.!?；;]/.test(s) && /[，,、：:]/.test(s)) return true
+  // 或者短句里已带具体可执行事实（色值/数字/ASCII 标识符），也算清晰。
+  return /[#\d]/.test(s) || /[A-Za-z]{2,}/.test(s)
+}
+
+/**
+ * 输出与草稿实质相同时的处置：草稿已足够清晰则视为合法的「原样返回」（`noChange`），
+ * 否则判为没补全。抽成独立函数，避免把两条分支都塞进 runGuarded 抬高其复杂度。
+ * @returns {object|undefined} 需要直接返回的结果；`undefined` 表示输出与草稿并不相同。
+ */
+function unchangedOutcome(draft, first) {
+  if (first.text.trim() !== draft.trim()) return undefined
+  if (looksClearEnough(draft)) {
+    return {
+      ok: true,
+      text: draft.trim(),
+      fidelity: 'skipped',
+      noChange: true,
+      usage: first.usage,
+    }
+  }
+  return {
+    ok: false,
+    code: 'not_completed',
+    error: '模型只是原样复述草稿，没有补全；草稿保持不变',
+    usage: first.usage,
+  }
+}
+
 /**
  * 对一个请求执行「调用 → 保真校验（失败纠正重试一次）」。
  * @returns 结果对象（含 text / fidelity / usage，或失败 code/error）。
@@ -427,15 +468,10 @@ async function runGuarded(ctx, request, draft, styleId, options, signal) {
   if (!first.ok) return first
   if (!options.fidelityGuard)
     return { ok: true, text: first.text, fidelity: 'skipped', usage: first.usage }
-  // 防"原样复述"平凡过闸：输出与草稿实质相同即判为没补全（P1-4）。
-  if (first.text.trim() === draft.trim()) {
-    return {
-      ok: false,
-      code: 'not_completed',
-      error: '模型只是原样复述草稿，没有补全；草稿保持不变',
-      usage: first.usage,
-    }
-  }
+  // 防"原样复述"平凡过闸：输出与草稿实质相同即判为没补全（P1-4）；
+  // 但草稿本身已足够清晰时，原样返回是合法的（不扩写），按成功处理（见 unchangedOutcome）。
+  const unchanged = unchangedOutcome(draft, first)
+  if (unchanged !== undefined) return unchanged
   const check = fidelityCheck(draft, first.text)
   if (check.ok) return { ok: true, text: first.text, fidelity: 'ok', usage: first.usage }
 
