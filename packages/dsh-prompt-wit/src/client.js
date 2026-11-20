@@ -30,6 +30,8 @@ window.__ModuleLoader__.load({
     const MODE_KEY = 'dsh-prompt-wit.mode'
     /** 补全方式顺序；第一项为默认（两步）。 */
     const MODE_ORDER = ['two-step', 'one-step']
+    /** 风格说明悬浮框的 id（供菜单项 aria-describedby 指向）。 */
+    const POPOVER_ID = 'dsh-pw-style-info'
 
     const CSS = `
 .dsh-pw-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -65,6 +67,24 @@ window.__ModuleLoader__.load({
 .dsh-pw-item:hover { background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
 .dsh-pw-item[aria-checked="true"] { color: var(--dsw-alias-brand-primary); }
 .dsh-pw-check { width: 14px; flex: none; text-align: center; }
+.dsh-pw-popover {
+  position: absolute; z-index: 1090; width: 232px; padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
+  background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-secondary);
+  font-size: 12px; line-height: 16px; pointer-events: none;
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
+}
+.dsh-pw-popover-left { right: calc(100% + 8px); }
+.dsh-pw-popover-right { left: calc(100% + 8px); }
+.dsh-pw-popover-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.dsh-pw-popover-title { color: var(--dsw-alias-label-primary); font-weight: 600; }
+.dsh-pw-popover-lv {
+  margin-left: auto; padding: 0 6px; border-radius: 999px; font-size: 11px; line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover));
+}
+.dsh-pw-popover-desc { margin: 0 0 4px; }
+.dsh-pw-popover-mag { margin: 0; color: var(--dsw-alias-label-tertiary); }
 `
 
     /** 「妙思」图标：一笔星芒，取「妙/思」的灵光意。 */
@@ -127,6 +147,40 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 量一下菜单在 `.dsh-pw-wrap` 里的位置：决定风格说明框放左还是放右，
+     * 并算出垂直对齐菜单顶部的偏移（相对 wrap 的 top，px）。
+     * 左侧空间不足（宽 232 + 间距 8 + 余量）时改放右侧，避免被视口裁掉。
+     */
+    function popoverPlacement(wrapEl, menuEl) {
+      if (!wrapEl || !menuEl) return undefined
+      const wrapRect = wrapEl.getBoundingClientRect()
+      const menuRect = menuEl.getBoundingClientRect()
+      const side = wrapRect.left >= 248 ? 'left' : 'right'
+      return { side, top: Math.round(menuRect.top - wrapRect.top) }
+    }
+
+    /** 风格档位说明悬浮框：标题 + 量级标签 + 原理一句 + 量级说明。 */
+    function StyleInfoPopover({ styleId, side, top, t }) {
+      return h(
+        'div',
+        {
+          id: POPOVER_ID,
+          className: `dsh-pw-popover dsh-pw-popover-${side}`,
+          role: 'tooltip',
+          style: { top: `${top}px` },
+        },
+        h(
+          'div',
+          { className: 'dsh-pw-popover-head' },
+          h('span', { className: 'dsh-pw-popover-title' }, t(`style.${styleId}`)),
+          h('span', { className: 'dsh-pw-popover-lv' }, t(`style.lv.${styleId}`)),
+        ),
+        h('p', { className: 'dsh-pw-popover-desc' }, t(`style.desc.${styleId}`)),
+        h('p', { className: 'dsh-pw-popover-mag' }, t(`style.mag.${styleId}`)),
+      )
+    }
+
     function pickStyle(value) {
       return typeof value === 'string' && STYLE_ORDER.includes(value) ? value : STYLE_ORDER[0]
     }
@@ -178,8 +232,11 @@ window.__ModuleLoader__.load({
       const [styleId, setStyleId] = useState(readStyle)
       const [modeId, setModeId] = useState(readMode)
       const [menuOpen, setMenuOpen] = useState(false)
+      const [hoveredStyle, setHoveredStyle] = useState(undefined)
+      const [popover, setPopover] = useState(undefined)
       const controllerRef = useRef(undefined)
       const wrapRef = useRef(null)
+      const menuRef = useRef(null)
       /** 写入改写结果到观察到草稿变化之间的标记。 */
       const awaitingApplyRef = useRef(false)
 
@@ -246,6 +303,20 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', onBlur)
         }
       }, [menuOpen])
+
+      // 菜单关闭或进入 loading 时，清掉悬停档位，说明框随之消失。
+      useEffect(() => {
+        if (!menuOpen || status === 'loading') setHoveredStyle(undefined)
+      }, [menuOpen, status])
+
+      // 悬停/聚焦某档位时，量一次菜单位置，决定说明框放左还是放右。
+      useEffect(() => {
+        if (!menuOpen || hoveredStyle === undefined || status === 'loading') {
+          setPopover(undefined)
+          return
+        }
+        setPopover(popoverPlacement(wrapRef.current, menuRef.current))
+      }, [menuOpen, hoveredStyle, status])
 
       const chooseStyle = useCallback((nextStyle) => {
         setStyleId(nextStyle)
@@ -346,11 +417,22 @@ window.__ModuleLoader__.load({
       const disabled = loading ? false : busy || !hasContent
       const onClick = loading ? cancel : reverting ? revert : trigger
 
+      // 当前该显示哪一档的说明框（三个条件都满足才显示）。
+      const infoStyle =
+        menuOpen && !loading && hoveredStyle !== undefined && popover !== undefined
+          ? hoveredStyle
+          : undefined
+
       const menu =
         menuOpen && !loading
           ? h(
               'div',
-              { className: 'dsh-pw-menu', role: 'menu', 'aria-label': t('styleMenu') },
+              {
+                className: 'dsh-pw-menu',
+                role: 'menu',
+                'aria-label': t('styleMenu'),
+                ref: menuRef,
+              },
               h('div', { className: 'dsh-pw-menu-title' }, t('styleMenu')),
               ...STYLE_ORDER.map((id) =>
                 h(
@@ -361,8 +443,15 @@ window.__ModuleLoader__.load({
                     className: 'dsh-pw-item',
                     role: 'menuitemradio',
                     'aria-checked': id === styleId,
+                    'aria-describedby': infoStyle === id ? POPOVER_ID : undefined,
                     'data-style': id,
                     onClick: () => chooseStyle(id),
+                    onMouseEnter: () => setHoveredStyle(id),
+                    onFocus: () => setHoveredStyle(id),
+                    onMouseLeave: () =>
+                      setHoveredStyle((current) => (current === id ? undefined : current)),
+                    onBlur: () =>
+                      setHoveredStyle((current) => (current === id ? undefined : current)),
                   },
                   h('span', { className: 'dsh-pw-check' }, id === styleId ? '✓' : ''),
                   h('span', null, t(`style.${id}`)),
@@ -424,6 +513,14 @@ window.__ModuleLoader__.load({
             loading ? h(LoadingSpinner) : reverting ? h(RevertIcon) : h(SparkIcon),
           ),
           menu,
+          infoStyle !== undefined
+            ? h(StyleInfoPopover, {
+                styleId: infoStyle,
+                side: popover.side,
+                top: popover.top,
+                t,
+              })
+            : null,
         ),
       )
     }
@@ -445,6 +542,19 @@ window.__ModuleLoader__.load({
                 'style.concise': '精简',
                 'style.detailed': '详细',
                 'style.code': '代码',
+                'style.lv.balanced': '中',
+                'style.desc.balanced':
+                  '补齐目标、范围、约束、期望输出；完整但不注水，适合大多数日常需求。',
+                'style.mag.balanced': '量级：一句草稿会扩成多段，偏长。',
+                'style.lv.concise': '短',
+                'style.desc.concise': '在保证不被误解的前提下尽量短，能省则省。',
+                'style.mag.concise': '四档里最短，但当前仍会明显扩写。',
+                'style.lv.detailed': '长',
+                'style.desc.detailed': '显式分节：任务 / 上下文 / 约束 / 输出格式，结构最完整。',
+                'style.mag.detailed': '最长，条目最多。',
+                'style.lv.code': '偏长',
+                'style.desc.code': '面向编码助手：补语言/运行时、输入输出、边界情况、验证方式。',
+                'style.mag.code': '偏长，带结构化代码要求。',
                 modeMenu: '补全方式',
                 'mode.two-step': '两步（更准）',
                 'mode.one-step': '一步（更快）',
@@ -459,6 +569,21 @@ window.__ModuleLoader__.load({
                 'style.concise': 'Concise',
                 'style.detailed': 'Detailed',
                 'style.code': 'Code',
+                'style.lv.balanced': 'Medium',
+                'style.desc.balanced':
+                  'Complete but not padded: task, scope, constraints, expected output. Good default.',
+                'style.mag.balanced': 'Length: a short draft becomes several sections.',
+                'style.lv.concise': 'Short',
+                'style.desc.concise': 'As terse as possible without ambiguity.',
+                'style.mag.concise': 'Shortest of the four, but still expands noticeably.',
+                'style.lv.detailed': 'Long',
+                'style.desc.detailed':
+                  'Explicit sections: task, context, constraints, output format.',
+                'style.mag.detailed': 'Longest, most items.',
+                'style.lv.code': 'Full',
+                'style.desc.code':
+                  'For coding: language, inputs/outputs, edge cases, verification.',
+                'style.mag.code': 'Long, with structured code requirements.',
                 modeMenu: 'Completion mode',
                 'mode.two-step': 'Two-step (better)',
                 'mode.one-step': 'One-step (faster)',
