@@ -420,7 +420,6 @@ window.__ModuleLoader__.load({
       if (typeof setDraft !== 'function') return null
       const loading = status === 'loading'
       const reverting = status === 'revert' && backup !== undefined
-      if (!loading && !reverting && errorMessage === undefined && !hasContent) return null
 
       const styleLabel = t(`style.${styleId}`)
       const label =
@@ -429,7 +428,9 @@ window.__ModuleLoader__.load({
           ? t('polishing')
           : reverting
             ? t('revert')
-            : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`)
+            : !hasContent
+              ? t('empty')
+              : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`)
       const disabled = loading ? false : busy || !hasContent
       const onClick = loading ? cancel : reverting ? revert : trigger
 
@@ -550,6 +551,7 @@ window.__ModuleLoader__.load({
             ctx.locale.register(NS, {
               zh: {
                 tooltip: '妙思 · 润色提示词',
+                empty: '先写点内容，再点「妙思」',
                 polishing: '妙思润色中…',
                 revert: '恢复原文',
                 failed: '润色失败',
@@ -577,6 +579,7 @@ window.__ModuleLoader__.load({
               },
               en: {
                 tooltip: 'Prompt Wit · polish',
+                empty: 'Write something first',
                 polishing: 'Polishing…',
                 revert: 'Revert',
                 failed: 'Polish failed',
