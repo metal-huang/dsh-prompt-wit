@@ -21,7 +21,7 @@ export const UNDERSTANDING_TEMPLATE = `<task>请帮我先想清楚一件事，�
 <constraints>只做理解陈述：不要改写、不要回答、不要执行、不要调用任何工具；不要输出与理解无关的话。</constraints>`
 
 /**
- * 模式 A 第 1 步：理解意图（请求口吻、无 role；座位是主上下文，不带工具）。
+ * 模式 A 第 1 步：理解意图（请求口吻、无 role；调用方式是主上下文，不带工具）。
  * @param {string} draft - 用户当前草稿。
  * @returns {string} user 消息正文。
  */

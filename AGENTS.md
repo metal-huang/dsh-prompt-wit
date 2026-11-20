@@ -14,7 +14,7 @@ packages/dsh-prompt-wit/
 ├── src/
 │   ├── client.js        # 客户端源码（手写）：输入框「妙思」按钮、右键菜单
 │   └── prompts/
-│       ├── system.js        # 风格档位 + 干净座位 system prompt
+│       ├── system.js        # 风格档位 + 独立调用用的 system prompt
 │       ├── instruction.js   # 补全主提示词模板 + 极小 render
 │       └── understanding.js # 理解步模板
 ├── client.js            # 客户端产物（GENERATED，不入库；npm run build 生成）

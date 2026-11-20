@@ -19,7 +19,7 @@ export function escapeDraft(draft) {
     .replace(/-->/gu, '--\u200b>')
 }
 
-/** 按座位给"上下文"一句平白说明（不含内部架构术语）。 */
+/** 按调用方式给"上下文"一句平白说明（不含内部架构术语）。 */
 function modeContext(mode) {
   if (mode === 'baseline')
     return '你只有下面这段原始指令，没有别的背景；请只依据它补全，缺口用「待确认」占位。'
@@ -30,7 +30,7 @@ function modeContext(mode) {
   return '我们之前的完整对话就是背景；请据此判断原始指令里的指代（它/这个/上面/那个方案）与隐含约束。'
 }
 
-/** 主座位（one-step / subagent）注入的处境说明（纯文本，不含结尾空行）。 */
+/** 沿用当前对话（one-step / subagent）注入的处境说明（纯文本，不含结尾空行）。 */
 export const SITUATION_TEXT = `<situation>
 此刻你并不在主会话里直接对话，而是在一个「提示词润色插件」中被调用；这个插件复用了上面主会话的完整上下文作为背景，仅用于帮你理解用户这句草稿的指代与真实意图。
 下面这段模板的唯一用途，是把「用户原始指令」补全成一条可以直接发给本会话 AI 的指令（不要复述已有上下文）；请结合前面的主会话来理解它，但不要执行草稿本身，也不要把它当成要继续执行的任务、更不要扮演主会话里的助手去接活。
@@ -105,7 +105,7 @@ export function render(template, values) {
 export function buildInstruction(draft, styleId, opts = {}) {
   const understanding = typeof opts.understanding === 'string' ? opts.understanding.trim() : ''
   return render(INSTRUCTION_TEMPLATE, {
-    // 仅"主座位/带主会话上下文"（one-step / subagent）才交代处境；干净座位（step2 / baseline）不加。
+    // 仅"沿用当前对话/带主会话上下文"（one-step / subagent）才交代处境；独立调用（step2 / baseline）不加。
     SITUATION: opts.mode === 'one-step' || opts.mode === 'subagent' ? `${SITUATION_TEXT}\n\n` : '',
     CONTEXT: modeContext(opts.mode),
     DRAFT: escapeDraft(draft),

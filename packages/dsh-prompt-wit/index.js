@@ -7,10 +7,10 @@
  * 默认路径（两步，见 docs/tech/TECH_提示词模板.md / docs/prd/20261119_PRD_三模式提示词补全.md §3-A）：
  *   1) 理解步：`messages = session.deriveMessages()` + 一条"只讲理解、不带工具"的 user 消息，
  *      用同一 provider/model 发 `ctx.llm.stream()`，拿到"理解"；
- *   2) 补全步：干净座位（FALLBACK_SYSTEM_PROMPT + 带 <understanding> 的 user 消息）据理解补全，
+ *   2) 补全步：独立调用（FALLBACK_SYSTEM_PROMPT + 带 <understanding> 的 user 消息）据理解补全，
  *      产出最终提示词。
  *   全程 **不 `session.append`、不新增 turn**，不脏主会话。
- * 无会话时退回干净座位一次性基线；全权限 fork 子代理默认关闭（安全红线）。
+ * 无会话时退回独立调用一次性基线；全权限 fork 子代理默认关闭（安全红线）。
  *
  * 其它：风格档位、事实保真校验（不合格纠正重试一次）、生成中可取消、结果回填可一键回退、
  * 草稿 XML 转义防注入、同会话仅 1 个在途补全。路由由 GUI 同一个 `webServer` 提供，浏览器同源调用。
@@ -233,7 +233,7 @@ export function safeBoundaryMessages(session) {
 }
 
 /**
- * 干净座位一次性补全请求（基线）。无父上下文、无工具、单次调用——实测最稳的兜底。
+ * 独立调用一次性补全请求（基线）。无父上下文、无工具、单次调用——实测最稳的兜底。
  * （旧 cache-prefix「完整前缀+全套 tools+agent 人设」路径实测会扮成 Agent 跑偏，已移除。）
  * @returns {{ request: object, mode: 'baseline', provider: string, model: string } | { error: object }}
  */
@@ -256,7 +256,7 @@ export function buildPolishRequest(ctx, session, request, draft, styleId, signal
   return { request: req, mode: 'baseline', provider: selection.provider, model: selection.model }
 }
 
-/** 模式 A 第 2 步的请求：干净座位 system + 带 <understanding> 的 user 消息。 */
+/** 模式 A 第 2 步的请求：独立调用用的 system + 带 <understanding> 的 user 消息。 */
 function buildStep2Request(ctx, session, request, draft, styleId, understanding, signal) {
   const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
   const selection = header?.config ?? chooseFallbackSelection(ctx, request)
@@ -270,7 +270,7 @@ function buildStep2Request(ctx, session, request, draft, styleId, understanding,
     ...(selection.reasoningEffort === undefined
       ? {}
       : { reasoningEffort: selection.reasoningEffort }),
-    // 理解步失败时没有 understanding，就按"仅凭草稿补全"的 baseline 座位话术，避免说"见 <understanding>"却无此块。
+    // 理解步失败时没有 understanding，就按"仅凭草稿补全"的 baseline 调用方式说明，避免说"见 <understanding>"却无此块。
     messages: [
       instructionMessage(draft, styleId, hasUnderstanding ? 'step2' : 'baseline', understanding),
     ],
@@ -282,8 +282,8 @@ function buildStep2Request(ctx, session, request, draft, styleId, understanding,
 }
 
 /**
- * 模式 A（主模式）：两步——①主上下文里只做"理解"（不带工具）→ ②干净座位据"理解"补全。
- * 这是默认路径：用上上下文、又不让模型在带工具的座位上自主行动。
+ * 模式 A（主模式）：两步——①主上下文里只做"理解"（不带工具）→ ②独立调用据"理解"补全。
+ * 这是默认路径：用上上下文、又不让模型在带工具的调用方式上自主行动。
  */
 async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, options) {
   const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
@@ -319,7 +319,7 @@ async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, o
     /* 理解步失败不影响主流程，第 2 步仍可仅凭草稿补全 */
   }
 
-  // 第 2 步：干净座位补全。
+  // 第 2 步：独立调用补全。
   const step2 = buildStep2Request(ctx, session, request, draft, styleId, understanding, signal)
   if (step2.error !== undefined) return step2.error
   const res = await runGuarded(ctx, step2.request, draft, styleId, options, signal)
@@ -327,8 +327,8 @@ async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, o
 }
 
 /**
- * 模式 B：主座位·一步——完整上下文 + 一条补全指令，一次调用直接出最终提示词。
- * 座位是「主座位」：会话自身的 system 已在 deriveMessages 头部，故请求里**不加 `system`、不带 tools**
+ * 模式 B：沿用当前对话·一步——完整上下文 + 一条补全指令，一次调用直接出最终提示词。
+ * 调用方式是「沿用当前对话」：会话自身的 system 已在 deriveMessages 头部，故请求里**不加 `system`、不带 tools**
  * （加 FALLBACK_SYSTEM_PROMPT 会与主人设打架）；也不做理解步，只发一次 `llm.stream`。
  * 实测同主题草稿下易被上下文带偏，故不作默认（见 docs/prd/20261119_PRD_三模式提示词补全.md §3-B）。
  */
@@ -643,7 +643,7 @@ async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal,
 }
 
 /**
- * 一次完整的补全。默认走「两步（理解→补全）」；实验性子代理仅在显式开启时；无会话时走干净座位基线。
+ * 一次完整的补全。默认走「两步（理解→补全）」；实验性子代理仅在显式开启时；无会话时走独立调用基线。
  * @returns 结果对象，`ok: true` 时含 text / style / mode / fidelity / usage。
  */
 async function polish(ctx, request, signal, options) {
@@ -690,7 +690,7 @@ async function polish(ctx, request, signal, options) {
     }
   }
 
-  // 默认路径：有会话 → 两步（理解→补全，安全、用上上下文）；无会话 → 干净座位基线。
+  // 默认路径：有会话 → 两步（理解→补全，安全、用上上下文）；无会话 → 独立调用基线。
   // 客户端右键菜单可切到模式 B（一步）；默认（无 mode / 其它值）仍是两步。
   if (session !== undefined) {
     if (request.mode === 'one-step') {
