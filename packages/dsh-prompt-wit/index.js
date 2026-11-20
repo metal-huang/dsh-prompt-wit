@@ -352,6 +352,28 @@ async function polishViaOneStep(ctx, session, request, draft, styleId, signal, o
 }
 
 /**
+ * 剥掉模型可能输出的工具调用痕迹。本次请求不带 tools，正常不该出现；但模型偶发会
+ * 幻觉出 DSML / 函数调用标记（尤其"沿用当前对话"看到过工具调用历史时），需清掉以免污染结果。
+ * @param {string} text 模型输出文本
+ * @returns {string} 去掉工具调用块后的文本
+ */
+export function stripToolCalls(text) {
+  let s = String(text)
+  // 代码围栏里的工具调用
+  s = s.replace(/```(?:tool|tool_call|tool-call|function_call|functions?)[\s\S]*?```/giu, '')
+  // 成对标签块：<tool_call>…</tool_call>、<function_calls>…</function_calls>、<｜｜DSML｜｜…>…</｜｜DSML｜｜…>
+  s = s.replace(
+    /<[^>\n]*(?:tool_call|tool_calls|function_calls?|DSML)[^>\n]*>[\s\S]*?<\/[^>\n]*(?:tool_call|tool_calls|function_calls?|DSML)[^>\n]*>/giu,
+    '',
+  )
+  // 单个特殊 token（如 <｜tool...｜>、<|...|>）
+  s = s.replace(/<[｜|][^<>]*?[｜|]>/gu, '')
+  // 行首残留的 <｜…/ <|…
+  s = s.replace(/^\s*<[｜|].*$/gmu, '')
+  return s.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
  * 发一次调用并收集文本 + usage。
  * @returns {{ ok: true, text: string, usage?: object } | { ok: false, code: string, error: string }}
  */
@@ -382,14 +404,19 @@ async function callModel(ctx, request, signal) {
   if (finish?.kind === 'aborted') {
     return { ok: false, code: 'aborted', error: finish.failure?.message ?? '已取消' }
   }
-  const cleaned = cleanResult(output)
-  if (cleaned === '') {
+  const hadToolFinish = finish?.kind === 'tool-calls'
+  const cleaned = stripToolCalls(cleanResult(output))
+  const toolMarkLeft = /DSML|<｜|<tool_calls?|<function_calls?/iu.test(cleaned)
+  if (hadToolFinish || (sawToolCall && cleaned === '') || toolMarkLeft) {
     return {
       ok: false,
-      code: sawToolCall || finish?.kind === 'tool-calls' ? 'tool_calls' : 'empty_result',
-      error: '模型没有返回文本',
+      code: 'tool_calls',
+      error: '模型试图调用工具，未产出提示词；草稿保持不变',
       usage,
     }
+  }
+  if (cleaned === '') {
+    return { ok: false, code: 'empty_result', error: '模型没有返回文本', usage }
   }
   return { ok: true, text: cleaned, usage }
 }

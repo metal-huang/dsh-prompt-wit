@@ -4,6 +4,7 @@ import {
   buildInstruction,
   fidelityCheck,
   looksClearEnough,
+  stripToolCalls,
 } from '../packages/dsh-prompt-wit/index.js'
 
 test('one-step injects <situation> before <task>', () => {
@@ -43,4 +44,16 @@ test('looksClearEnough recognises clear vs vague drafts', () => {
 test('fidelityCheck passes when tokens are preserved', () => {
   const check = fidelityCheck('版本 v1.2.3', '版本 v1.2.3')
   assert.equal(check.ok, true)
+})
+
+test('instruction tells the model not to call tools', () => {
+  assert.ok(buildInstruction('x', 'balanced', { mode: 'one-step' }).includes('不要调用任何工具'))
+  assert.ok(buildInstruction('x', 'balanced', { mode: 'step2' }).includes('不要调用任何工具'))
+})
+
+test('stripToolCalls removes tool-call artifacts', () => {
+  assert.equal(stripToolCalls('正常提示词'), '正常提示词')
+  assert.ok(!stripToolCalls('好<tool_call>{"name":"x"}</tool_call>的').includes('tool_call'))
+  const dsml = 'A<｜｜DSML｜｜ calls>\n内部命令\n</｜｜DSML｜｜ calls>B'
+  assert.ok(!stripToolCalls(dsml).includes('DSML'))
 })
