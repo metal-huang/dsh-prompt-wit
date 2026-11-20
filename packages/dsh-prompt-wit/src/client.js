@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
 }
 .dsh-pw-button:hover:not(:disabled) { background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
 .dsh-pw-button:active:not(:disabled) { opacity: 0.8; }
-.dsh-pw-button:disabled { opacity: 0.4; cursor: not-allowed; color: var(--dsw-alias-label-dimmed); }
+.dsh-pw-button:disabled { opacity: 0.7; cursor: not-allowed; color: var(--dsw-alias-label-tertiary); }
 .dsh-pw-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .dsh-pw-button[data-state="loading"] { cursor: default; }
 .dsh-pw-button[data-state="revert"] { color: var(--dsw-alias-label-tertiary); }
