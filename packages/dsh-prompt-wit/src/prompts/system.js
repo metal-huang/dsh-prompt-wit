@@ -17,8 +17,19 @@ export const STYLES = {
   code: 'STYLE: Code-oriented. Frame the request for a coding assistant: name the language or runtime only when the original implies it, specify inputs, outputs, edge cases, and how the result is verified. Do not invent libraries, APIs, or versions.',
 }
 
+/** 每档风格的「长度/扩写」策略——把“该不该扩写”与风格联动，不再全局一刀切。 */
+export const STYLE_LENGTH = {
+  balanced:
+    'LENGTH: Brief but complete. If the draft is already clear and unambiguous, return it essentially as-is. Otherwise add only the missing, execution-relevant points; do not pad or force sections; aim for about 1–2× the draft length.',
+  concise:
+    'LENGTH: Minimal. If the draft is clear, return it as-is. Otherwise say only what is needed, in as few words as possible; do not expand into sections; aim for ≤1.4× the draft.',
+  detailed:
+    'LENGTH: Structured. You may and should expand into clearly labelled sections (task / context / constraints / output format) when that helps execution; length may exceed the draft. Still do not restate what the recipient already knows, and do not invent facts.',
+  code: 'LENGTH: Code-focused. Add the coding essentials a competent assistant needs (language/runtime if implied, inputs/outputs, edge cases, verification); length may exceed the draft; never invent libraries, APIs, or versions.',
+}
+
 /** 独立调用（基线 / 模式 A 第二步）用的 system 提示——角色与动机放这里（不是塞进 user 消息）。 */
-export const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. Your job is to turn a user's terse raw instruction (inside <user_original_instruction> tags) into the next instruction the user will send to the AI in this same conversation — which already has the full preceding context. So do NOT restate background, facts, tech stack, or decisions the recipient already knows; only add what the draft leaves unclear and what will affect execution (goal, boundaries, hard constraints, expected output). If context or an <understanding> brief is provided, use it to resolve references; if only the draft is provided, complete from the draft alone and mark only genuinely critical gaps as "待确认" instead of inventing. Preserve the user's real intent and every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim; never invent requirements that contradict the draft or the context. Keep it as short as the task allows — one clear sentence if that suffices. Return only the completed instruction text, in the draft's language. If the draft is already clear and unambiguous, return it essentially as-is instead of expanding it.`
+export const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. Your job is to turn a user's terse raw instruction (inside <user_original_instruction> tags) into the next instruction the user will send to the AI in this same conversation — which already has the full preceding context. So do NOT restate background, facts, tech stack, or decisions the recipient already knows; only add what the draft leaves unclear and what will affect execution (goal, boundaries, hard constraints, expected output). If context or an <understanding> brief is provided, use it to resolve references; if only the draft is provided, complete from the draft alone and mark only genuinely critical gaps as "待确认" instead of inventing. Preserve the user's real intent and every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim; never invent requirements that contradict the draft or the context. Follow the length/expansion policy in the <style> block: keep it brief when the style says so, and expand into structure only as far as that style allows. Return only the completed instruction text, in the draft's language.`
 
 /** 归一化一个风格 id。 */
 export function pickStyle(value) {

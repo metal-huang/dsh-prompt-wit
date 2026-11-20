@@ -25,12 +25,13 @@ test('step2 does not inject <situation>', () => {
 test('step2 asks only for gaps and no padding', () => {
   const text = buildInstruction('x', 'balanced', { mode: 'step2' })
   assert.ok(text.includes('不要复述'))
-  assert.ok(text.includes('不要为凑齐四项而扩写'))
+  assert.ok(text.includes('不要为凑齐四项而注水'))
 })
 
-test('step2 carries the clear-as-is rule', () => {
-  const text = buildInstruction('x', 'balanced', { mode: 'step2' })
-  assert.ok(text.includes('原样返回'))
+test('style carries its own LENGTH policy (clear-as-is lives in the style)', () => {
+  assert.ok(buildInstruction('x', 'concise', { mode: 'step2' }).includes('LENGTH: Minimal'))
+  assert.ok(buildInstruction('x', 'concise', { mode: 'step2' }).toLowerCase().includes('as-is'))
+  assert.ok(buildInstruction('x', 'detailed', { mode: 'step2' }).includes('LENGTH: Structured'))
 })
 
 test('looksClearEnough recognises clear vs vague drafts', () => {

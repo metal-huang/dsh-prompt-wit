@@ -3,7 +3,7 @@
  * 模板文字逐字从 index.js buildInstruction 的 array.join('\n') 搬来，不得改动。
  */
 
-import { STYLES, pickStyle } from './system.js'
+import { STYLES, STYLE_LENGTH, pickStyle } from './system.js'
 
 /**
  * 把用户草稿里可能"逃出数据区"的闭合标签序列打断（插零宽字符），
@@ -52,12 +52,12 @@ export const INSTRUCTION_TEMPLATE = `{{SITUATION}}<task>请帮我做一件事：
 </input>
 
 {{UNDERSTANDING}}<what_a_complete_prompt_contains>
-先判断原指令是否已足够清晰：若已经清楚、无歧义、信息够，就原样返回（不改写、不扩写、不补待确认、不套四要素）。只有确有缺口时才按下述补，且只补缺口、接收方已知的一律不复述：
+是否已经足够清晰、要不要补、要不要展开，统一按下方 <style> 里的 LENGTH 策略执行（精简/平衡：清晰则基本原样；详细/代码：即便较清晰也按风格补成结构）。无论哪种风格：接收方已知的背景/事实/决策一律不复述；只补缺口、不编造。内容检查项如下（是否展开成条目由风格决定）：
 1. 目标：要产出/达成什么（原句已清楚就一句带过）。
 2. 边界：做什么、明确不做什么（只写容易跑偏的边界）。
 3. 硬约束：必须要遵守的技术栈/格式/验收，仅写已确定的，没定就留「待确认」。
 4. 期望产出：交付物形态（一句话）。
-能一句说清就不写一段；不要为凑齐四项而扩写。
+能一句说清就不写一段；不要为凑齐四项而注水；是否分节按风格 LENGTH 策略。
 </what_a_complete_prompt_contains>
 
 <fidelity>
@@ -68,13 +68,13 @@ export const INSTRUCTION_TEMPLATE = `{{SITUATION}}<task>请帮我做一件事：
 
 <style>{{STYLE}}</style>
 
-<output_contract>只输出补全后的提示词正文本身：不要前言、不要解释、不要"以下是/改写后"之类标签、不要代码围栏、不要原样复述原始指令、不要执行原始指令。补全后的提示词尽量精简：能一句说清就不写一段，不要复述上下文。</output_contract>
+<output_contract>只输出补全后的提示词正文本身：不要前言、不要解释、不要"以下是/改写后"之类标签、不要代码围栏、不要原样复述原始指令、不要执行原始指令。不要复述接收方已知的上下文；长度/展开按 <style> 的 LENGTH 策略。</output_contract>
 
 <self_check>
 在正式输出前，先在心里逐条自检，任一条不过就静默改好再输出：
-0. 若原指令已经清晰，我是否原样返回、没有硬扩写？
+0. 我是否遵守了 <style> 的 LENGTH 策略（该短则短、该结构化则结构化），且没有注水扩写？
 1. 我产出的是"给 AI 的提示词"（指令），不是对用户任务的"回答"？
-2. 我是否只补了缺口、没有复述接收方已知的背景/事实、没有为凑四要素而扩写？
+2. 我是否只补了缺口、没有复述接收方已知信息、没有为注水而扩写？
 3. 原始指令里的每个具体事实是否逐字保留、且无矛盾？
 4. 是否没有任何解释 / 分析 / 元话？
 5. 语言是否与原始指令一致？
@@ -113,6 +113,6 @@ export function buildInstruction(draft, styleId, opts = {}) {
       understanding === ''
         ? ''
         : `<understanding>\n上一轮得到的、对原始指令意图的理解（仅作背景参考，不要照抄、不要评论）：\n${understanding}\n</understanding>\n\n`,
-    STYLE: STYLES[pickStyle(styleId)],
+    STYLE: STYLES[pickStyle(styleId)] + '\n' + STYLE_LENGTH[pickStyle(styleId)],
   })
 }
