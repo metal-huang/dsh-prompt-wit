@@ -68,14 +68,14 @@ window.__ModuleLoader__.load({
 .dsh-pw-item[aria-checked="true"] { color: var(--dsw-alias-brand-primary); }
 .dsh-pw-check { width: 14px; flex: none; text-align: center; }
 .dsh-pw-popover {
-  position: absolute; z-index: 1090; width: 232px; padding: 8px 10px;
+  position: fixed; z-index: 1200; width: 232px; padding: 8px 10px;
   border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
-  background: var(--dsw-alias-bg-overlay); color: var(--dsw-alias-label-secondary);
+  background-color: var(--dsw-alias-bg-layer-1);
+  background-image: linear-gradient(var(--dsw-alias-bg-overlay), var(--dsw-alias-bg-overlay));
+  color: var(--dsw-alias-label-secondary);
   font-size: 12px; line-height: 16px; pointer-events: none;
   box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
 }
-.dsh-pw-popover-left { right: calc(100% + 8px); }
-.dsh-pw-popover-right { left: calc(100% + 8px); }
 .dsh-pw-popover-head { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
 .dsh-pw-popover-title { color: var(--dsw-alias-label-primary); font-weight: 600; }
 .dsh-pw-popover-lv {
@@ -148,27 +148,38 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 量一下菜单在 `.dsh-pw-wrap` 里的位置：决定风格说明框放左还是放右，
-     * 并算出垂直对齐菜单顶部的偏移（相对 wrap 的 top，px）。
-     * 左侧空间不足（宽 232 + 间距 8 + 余量）时改放右侧，避免被视口裁掉。
+     * 量菜单在视口里的位置，算说明框的 fixed 坐标（left/top，px）。
+     * 用 position:fixed 渲染，避免被输入框祖先的 overflow 裁掉；默认放菜单左侧，
+     * 左侧放不下就翻到右侧，最后夹回视口内，避免贴边被截断。
      */
     function popoverPlacement(wrapEl, menuEl) {
       if (!wrapEl || !menuEl) return undefined
-      const wrapRect = wrapEl.getBoundingClientRect()
-      const menuRect = menuEl.getBoundingClientRect()
-      const side = wrapRect.left >= 248 ? 'left' : 'right'
-      return { side, top: Math.round(menuRect.top - wrapRect.top) }
+      const menu = menuEl.getBoundingClientRect()
+      const W = 232
+      const GAP = 8
+      const MARGIN = 8
+      const EST_H = 120
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      let left = menu.left - W - GAP
+      if (left < MARGIN) left = menu.right + GAP
+      if (left + W > vw - MARGIN) left = vw - MARGIN - W
+      if (left < MARGIN) left = MARGIN
+      let top = menu.top
+      if (top + EST_H > vh - MARGIN) top = vh - MARGIN - EST_H
+      if (top < MARGIN) top = MARGIN
+      return { left: Math.round(left), top: Math.round(top) }
     }
 
     /** 风格档位说明悬浮框：标题 + 量级标签 + 原理一句 + 量级说明。 */
-    function StyleInfoPopover({ styleId, side, top, t }) {
+    function StyleInfoPopover({ styleId, left, top, t }) {
       return h(
         'div',
         {
           id: POPOVER_ID,
-          className: `dsh-pw-popover dsh-pw-popover-${side}`,
+          className: 'dsh-pw-popover',
           role: 'tooltip',
-          style: { top: `${top}px` },
+          style: { left: `${left}px`, top: `${top}px` },
         },
         h(
           'div',
@@ -521,7 +532,7 @@ window.__ModuleLoader__.load({
           infoStyle !== undefined
             ? h(StyleInfoPopover, {
                 styleId: infoStyle,
-                side: popover.side,
+                left: popover.left,
                 top: popover.top,
                 t,
               })
