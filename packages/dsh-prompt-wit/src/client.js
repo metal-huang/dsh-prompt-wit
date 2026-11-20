@@ -515,13 +515,15 @@ window.__ModuleLoader__.load({
               'data-dsh-prompt-wit': '',
               onClick,
               onContextMenu: (event) => {
-                // 右键不弹任何东西（不弹自定义菜单，也不弹浏览器原生菜单）。
                 event.preventDefault()
+                // 有内容才弹菜单；空内容（按钮置灰）时右键什么都不出。
+                if (loading || !hasContent) return
+                setMenuOpen((open) => !open)
               },
               onKeyDown: (event) => {
                 if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                   event.preventDefault()
-                  if (!loading) setMenuOpen((open) => !open)
+                  if (!loading && hasContent) setMenuOpen((open) => !open)
                 }
               },
               disabled,
