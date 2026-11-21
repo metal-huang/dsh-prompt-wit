@@ -1,199 +1,316 @@
-/* global localStorage, sessionStorage */
-// 切会话保留补全结果 —— E2E。
+/* global localStorage, sessionStorage, setTimeout */
+// 切会话保留补全结果 —— 真实双会话 E2E。
 //
-// 验证路径说明（如实记录，不谎称跑过没跑的东西）：
-// 1) 「生成中 + 显式取消」用真实请求制造：page.route 把补全请求挂起，让按钮停在 loading，
-//    再验证「点击取消」引导、确认框、点取消后才收手（AC12）。
-// 2) 「后台已完成」在隔离 GUI 里稳定复现的方式：先发一条消息把当前会话变成非空白侧栏行
-//    （空白「新会话」行平台不渲染 leading 槽，标记无处可放），再用 Esc 停掉生成使其转空闲，
-//    然后往 sessionStorage 注入一条 done 记录并整页刷新——由插件 factory 的水合逻辑恢复，
-//    从而可视化「会话行标记 / 悬浮文案 / 进入会话自动展开预览条」（AC2/AC5/AC7/AC8）。
-//    这条路径覆盖了刷新恢复与内存态重建，等价于真实后台完成后的落点。
-const md = [
-  '## 登录页按钮改色',
-  '',
-  '- 只改主按钮背景色为 **#1677ff**',
-  '- 不改尺寸 / 圆角 / 文案',
-  '- `hover` 与 `active` 同步改为同色',
-  '',
-  '```css',
-  '.btn-primary { background: #1677ff; }',
-  '```',
-].join('\n')
+// 覆盖要点（全部用真实 UI 与真实请求，不注入 store、不手工写 sessionStorage）：
+// - 建两个不同 session（A 有历史 → 非空白行；B 由「新会话」按钮新建），对补全请求用两个
+//   独立可控闸门，分别产出不同结果。
+// - A 中触发并挂起 → 真实切到 B → B 中触发/改草稿/放行 → 切回 A：断言切会话不 abort、
+//   A 结果按 sidA 保留、切回自动展开预览、两会话结果严格隔离。
+// - 刷新恢复（真实终态）、采用/放弃消费即清、失败不自动重发 + 重试、显式取消只在确认后 abort。
+// - P1 回归：生成中把草稿清空成空字符串，完成后也必须判为「已修改」并给覆盖/仅替换/放弃。
+const KEY = (sid) => `dsh-prompt-wit.polishResult.${sid}`
 
-const DONE_KEY = (sid) => `dsh-prompt-wit.polishResult.${sid}`
+async function currentSid(page) {
+  return page.evaluate(
+    () => JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId,
+  )
+}
 
-export default async function sessionSwitch({ page, h, expect }) {
-  // ---------------- c) 生成中的显式取消交互 ----------------
-  let releasePolish
-  const gate = new Promise((resolve) => {
-    releasePolish = resolve
-  })
-  await page.route('**/dsh-prompt-wit/polish', async (route) => {
-    await gate
-    try {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ ok: true, style: 'balanced', mode: 'two-step', text: md }),
-      })
-    } catch {
-      /* 请求已被前端取消，fulfill 失败属预期 */
+async function readEntry(page, sid) {
+  return page.evaluate((key) => {
+    const raw = sessionStorage.getItem(key)
+    return raw === null ? null : JSON.parse(raw)
+  }, KEY(sid))
+}
+
+async function waitUntil(fn, message, timeout = 12000) {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    const value = await fn()
+    if (value) return value
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw new Error(`等待超时: ${message}`)
+}
+
+async function waitRequest(requests, count, message) {
+  await waitUntil(() => requests.length >= count, message)
+  return requests[count - 1]
+}
+
+const okBody = (text) => ({ ok: true, style: 'balanced', mode: 'two-step', text })
+
+export default async function sessionSwitch({ page, h, expect, emit }) {
+  const requests = []
+  const requestFailures = []
+  const fulfillErrors = []
+  page.on('requestfailed', (request) => {
+    if (request.url().includes('/dsh-prompt-wit/polish')) {
+      requestFailures.push({ url: request.url(), error: request.failure()?.errorText })
     }
   })
 
-  await h.typeDraft(page, '把登录页按钮改成蓝色')
-  await h.clickAttr(page, 'data-dsh-prompt-wit')
+  await page.route('**/dsh-prompt-wit/polish', async (route) => {
+    const body = route.request().postDataJSON()
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const item = {
+      body,
+      response: undefined,
+      release(bodyToSend, status = 200) {
+        this.response = { bodyToSend, status }
+        release()
+      },
+    }
+    requests.push(item)
+    await gate
+    try {
+      await route.fulfill({
+        status: item.response.status,
+        contentType: 'application/json',
+        body: JSON.stringify(item.response.bodyToSend),
+      })
+    } catch (error) {
+      fulfillErrors.push(String(error))
+    }
+  })
 
-  const btn = page.locator('[data-dsh-prompt-wit]').first()
-  expect((await btn.getAttribute('data-state')) === 'loading', '点妙思后按钮应进入 loading')
+  await page.locator('[data-dsh-prompt-wit]').first().waitFor({ state: 'visible', timeout: 10000 })
 
-  await btn.hover()
-  await page.waitForTimeout(300)
-  expect(
-    (await page.locator('[data-dsh-pw-cancel-hint]').count()) > 0,
-    '生成中悬浮按钮应出现「点击取消」引导',
-  )
-  await h.shot('c-cancel-hint')
-
-  await btn.click() // 再点一下 → 弹确认框，而不是直接取消
-  await page.waitForTimeout(300)
-  expect(
-    (await page.locator('[data-dsh-pw-cancel-confirm]').count()) > 0,
-    '再点一下应弹出「是否取消补全？」确认框',
-  )
-  await h.shot('c-cancel-confirm')
-
-  await page.locator('[data-dsh-pw-cancel-yes]').first().click()
-  await page.waitForTimeout(700)
-  expect((await btn.getAttribute('data-state')) !== 'loading', '点「取消」后按钮应不再 loading')
-  expect((await page.locator('[data-dsh-pw-preview]').count()) === 0, '取消后不应留预览条')
-
-  releasePolish()
-  await page.waitForTimeout(200)
-  await page.unroute('**/dsh-prompt-wit/polish')
-
-  // ---------------- 造一个非空白会话行 ----------------
-  await page.locator('[contenteditable="true"]').first().click()
-  await page.keyboard.press('Enter') // 发出草稿，使当前会话变成非空白行
+  // 给 A 造一条真实历史，使它有平台会渲染 leading 槽的非空白会话行。
+  await h.typeDraft(page, '建立真实切换会话A')
+  await page.keyboard.press('Enter')
   await page.waitForTimeout(1600)
-  await page.keyboard.press('Escape') // 停掉（mock 模型不可达的）生成，让行转为空闲
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(2500)
+  const sidA = await currentSid(page)
+  expect(typeof sidA === 'string' && sidA.length > 0, '应取得真实会话 A id')
 
-  const sid = await page.evaluate(
-    () => JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId,
-  )
-  expect(typeof sid === 'string' && sid.length > 0, '应能取到当前会话 id')
+  // A 的真实补全请求挂起。
+  await h.typeDraft(page, '会话A原始草稿')
+  await h.clickAttr(page, 'data-dsh-prompt-wit')
+  const reqA = await waitRequest(requests, 1, 'A 请求发出')
+  expect(reqA.body.sessionId === sidA, 'A 请求必须携带 sidA')
+  expect(reqA.body.text === '会话A原始草稿', 'A 请求草稿应正确')
 
-  // ---------------- 注入「后台已完成」并整页刷新（AC7 水合恢复） ----------------
-  await page.evaluate(
-    ([key, value]) => sessionStorage.setItem(key, value),
-    [
-      DONE_KEY(sid),
-      JSON.stringify({
-        status: 'done',
-        original: '把登录页按钮改成蓝色',
-        result: md,
-        style: 'balanced',
-        mode: 'two-step',
-        error: null,
-        finishedAt: Date.now(),
-      }),
-    ],
+  // 通过真实「新会话」按钮切到 B；这一步绝不能 abort A。
+  await page.getByText('新会话', { exact: true }).first().click()
+  await page.waitForFunction(
+    (previous) =>
+      JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId !== previous,
+    sidA,
+    { timeout: 10000 },
   )
+  const sidB = await currentSid(page)
+  expect(sidB && sidB !== sidA, '真实 UI 应切到不同会话 B')
+  expect(requestFailures.length === 0, '切会话不能中止 A 请求')
+
+  // B 也发真实请求并挂起，随后改草稿，验证改草稿不取消、不重发。
+  await h.typeDraft(page, '会话B原始草稿')
+  await h.clickAttr(page, 'data-dsh-prompt-wit')
+  const reqB = await waitRequest(requests, 2, 'B 请求发出')
+  expect(reqB.body.sessionId === sidB, 'B 请求必须携带 sidB')
+  await h.typeDraft(page, '，生成中新增内容')
+  expect(requestFailures.length === 0, '生成中改草稿不能中止请求')
+  expect(requests.length === 2, '改草稿不能自动重发')
+
+  // 显式取消的「继续」分支：确认框本身不能 abort。
+  const loadingB = page.locator('[data-dsh-prompt-wit]').first()
+  await loadingB.hover()
+  await page.locator('[data-dsh-pw-cancel-hint]').waitFor({ state: 'visible', timeout: 5000 })
+  await loadingB.click()
+  await page.locator('[data-dsh-pw-cancel-confirm]').waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator('[data-dsh-pw-cancel-no]').click()
+  await page.waitForTimeout(300)
+  expect(requestFailures.length === 0, '点继续不能中止 B')
+  expect((await loadingB.getAttribute('data-state')) === 'loading', '点继续后 B 仍在生成')
+
+  // 停在 B 时完成 A；必须由真实响应生成 done 与 sessionStorage。
+  reqA.release(okBody('RESULT_A_真实后台完成'))
+  await waitUntil(async () => (await readEntry(page, sidA))?.status === 'done', 'A 后台完成落盘')
+  const entryA = await readEntry(page, sidA)
+  expect(entryA.result === 'RESULT_A_真实后台完成', 'A 结果应按 sidA 保留')
+  expect((await readEntry(page, sidB)) === null, 'B pending 不应写入终态或覆盖 A')
+  expect(requestFailures.length === 0, '后台完成前 A/B 均不应被中止')
+
+  const markA = page.locator('[data-dsh-pw-mark][data-dsh-pw-status="done"]').first()
+  await markA.waitFor({ state: 'visible', timeout: 10000 })
+  await markA.hover()
+  await page
+    .locator('[data-dsh-pw-hover-mark]')
+    .first()
+    .waitFor({ state: 'visible', timeout: 5000 })
+  const hoverText = await page.locator('[data-dsh-pw-hover-mark]').first().innerText()
+  expect(hoverText.includes('已完成'), 'A 空闲行悬浮应显示已完成')
+  await h.shot('real-a-done-while-b-active')
+
+  // 从 A 的真实标记点回 A：AC1 的核心路径。
+  await markA.click()
+  await page.waitForFunction(
+    (expected) =>
+      JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}').sessionId === expected,
+    sidA,
+    { timeout: 10000 },
+  )
+  const previewA = page.locator('[data-dsh-pw-preview][data-dsh-pw-status="done"]')
+  await previewA.waitFor({ state: 'visible', timeout: 10000 })
+  expect(
+    (await previewA.innerText()).includes('RESULT_A_真实后台完成'),
+    '切回 A 应自动展开 A 的预览',
+  )
+  expect(!(await previewA.innerText()).includes('RESULT_B'), 'A 预览不能混入 B')
+  const actionsA = await previewA.locator('.dsh-pw-btn').allInnerTexts()
+  expect(
+    actionsA.some((x) => x.includes('采用并发送')),
+    'A 预览可采用并发送',
+  )
+  expect(
+    actionsA.some((x) => x.includes('仅替换草稿')),
+    'A 预览可仅替换',
+  )
+  expect(
+    actionsA.some((x) => x.includes('取消')),
+    'A 预览可取消',
+  )
+  await h.shot('real-back-to-a-preview')
+
+  // 停在 A 时完成 B；两个终态必须并存且内容各自正确。
+  reqB.release(okBody('RESULT_B_隔离完成'))
+  await waitUntil(async () => (await readEntry(page, sidB))?.status === 'done', 'B 后台完成落盘')
+  const entryB = await readEntry(page, sidB)
+  expect(entryB.original === '会话B原始草稿', 'B original 不能被 A 覆盖')
+  expect(entryB.result === 'RESULT_B_隔离完成', 'B result 应属于 sidB')
+  expect((await readEntry(page, sidA)).result === 'RESULT_A_真实后台完成', 'B 完成不能覆盖 A')
+
+  // 真实终态整页刷新恢复，而非手工注入。
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(3500)
+  const restoredA = page.locator('[data-dsh-pw-preview][data-dsh-pw-status="done"]')
+  await restoredA.waitFor({ state: 'visible', timeout: 10000 })
+  expect((await restoredA.innerText()).includes('RESULT_A_真实后台完成'), '刷新后 A 真实结果应恢复')
+  expect(requests.length === 2, '刷新恢复不能重发任何补全请求')
+  expect((await readEntry(page, sidB)).result === 'RESULT_B_隔离完成', '刷新不能清掉 B')
+  await h.shot('real-refresh-restores-a')
 
-  const persisted = await page.evaluate((key) => sessionStorage.getItem(key), DONE_KEY(sid))
-  expect(persisted !== null, '刷新后 sessionStorage 记录应仍在')
+  // 已完成结果遇到草稿变化：三选并消费即清；B 不受影响。
+  await h.typeDraft(page, '，A完成后修改')
+  await page
+    .locator('[data-dsh-pw-preview][data-dsh-pw-status="stale"]')
+    .waitFor({ state: 'visible', timeout: 5000 })
+  expect(
+    (await page.locator('.dsh-pw-preview-warn').innerText()).includes('草稿已修改'),
+    '应提示草稿已修改',
+  )
+  await page.locator('[data-dsh-pw-preview] .dsh-pw-btn').last().click()
+  await page.waitForTimeout(300)
+  expect((await readEntry(page, sidA)) === null, '放弃后 A 应消费即清')
+  expect((await readEntry(page, sidB))?.result === 'RESULT_B_隔离完成', '消费 A 不能清 B')
+  expect((await page.locator('[data-dsh-pw-preview]').count()) === 0, '放弃后预览应消失')
 
-  // ---------------- d) 进入会话自动展开可编辑预览条（功能A默认关闭） ----------------
-  await page.locator('[data-dsh-pw-preview]').first().waitFor({ state: 'visible', timeout: 8000 })
+  // 独立失败/重试：失败不自动重发，重试用 original；成功后直接回填可回退。
+  const editor = page.locator('[contenteditable="true"]').first()
+  await editor.click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.type('独立失败重试草稿')
+  await page.waitForTimeout(600)
+  await h.clickAttr(page, 'data-dsh-prompt-wit')
+  const reqFail = await waitRequest(requests, 3, '失败用例请求发出')
+  reqFail.release({ ok: false, error: '模拟故障' })
+  const errorBar = page.locator('[data-dsh-pw-preview][data-dsh-pw-status="error"]')
+  await errorBar.waitFor({ state: 'visible', timeout: 5000 })
+  expect((await errorBar.innerText()).includes('模拟故障'), '失败应显示明确错误')
+  await page.waitForTimeout(800)
+  expect(requests.length === 3, '失败不能自动重发')
+  await h.shot('real-error-retry')
+  await errorBar.locator('.dsh-pw-btn').first().click()
+  const reqRetry = await waitRequest(requests, 4, '仅点击重试后才重发')
+  expect(reqRetry.body.text === '独立失败重试草稿', '重试应使用失败条目 original')
+  reqRetry.release(okBody('RESULT_RETRY_成功可回退'))
+  const revertButton = page.locator('[data-dsh-prompt-wit][data-state="revert"]')
+  await revertButton.waitFor({ state: 'visible', timeout: 5000 })
+  expect((await readEntry(page, sidA)) === null, '当前会话直接采用后不能留终态')
   expect(
-    (await page.locator('[data-dsh-pw-preview][data-dsh-pw-status="done"]').count()) > 0,
-    '预览条应在进入会话时自动展开且为 done 态',
+    (await page.locator('[contenteditable="true"]').first().innerText()).includes(
+      'RESULT_RETRY_成功可回退',
+    ),
+    '重试成功应回填',
   )
-  const previewText = await page.locator('[data-dsh-pw-preview]').first().innerText()
-  expect(previewText.includes('登录页') || previewText.includes('#1677ff'), '预览条应填入补全结果')
-  const previewButtons = await page.locator('[data-dsh-pw-preview] .dsh-pw-btn').allInnerTexts()
+  await revertButton.click()
+  await page.waitForTimeout(300)
   expect(
-    previewButtons.some((x) => x.includes('采用并发送')),
-    '预览条应有「采用并发送」',
+    (await page.locator('[contenteditable="true"]').first().innerText()).includes(
+      '独立失败重试草稿',
+    ),
+    '一键回退应恢复原文',
   )
-  expect(
-    previewButtons.some((x) => x.includes('仅替换草稿')),
-    '预览条应有「仅替换草稿」',
-  )
-  expect(
-    previewButtons.some((x) => x.includes('取消')),
-    '预览条应有「取消」',
-  )
-  await h.shot('d-preview-autoshow')
 
-  // ---------------- a) 会话行 leading 妙思标记 ----------------
-  const mark = page.locator('[data-dsh-pw-mark]').first()
-  await mark.waitFor({ state: 'visible', timeout: 8000 })
-  expect((await mark.getAttribute('data-dsh-pw-status')) === 'done', '会话行标记应为 done 态')
-  await h.shot('a-session-mark')
-  // 放大裁剪该行，便于核对标记样式
-  const rowBox = await page.locator('[class*="sessionRow"]').first().boundingBox()
-  if (rowBox) {
-    await page.screenshot({
-      path: '.tmp/e2e-session/a-session-mark-row.png',
-      clip: {
-        x: Math.max(0, rowBox.x - 4),
-        y: Math.max(0, rowBox.y - 4),
-        width: Math.min(rowBox.width + 8, 420),
-        height: rowBox.height + 8,
-      },
-    })
-  }
-
-  // ---------------- b) 悬浮卡片「补全已完成」 ----------------
-  await page.locator('[class*="sessionRow"]').first().hover()
-  await page.waitForTimeout(1400)
-  const hoverMark = page.locator('[data-dsh-pw-hover-mark]').first()
-  await hoverMark.waitFor({ state: 'visible', timeout: 8000 })
-  const hoverText = await hoverMark.innerText()
-  expect(
-    hoverText.includes('已完成') || hoverText.toLowerCase().includes('done'),
-    '悬浮卡片应显示「补全已完成」文案',
-  )
-  await h.shot('b-hover-done')
-
-  // 点击标记对应会话可见结果（当前会话即该会话，点后预览仍在）
-  await mark.click()
+  // ---- P1 回归：生成中把草稿清空成空字符串，完成后也必须提示「草稿已修改」 ----
+  await h.clickAttr(page, 'data-dsh-prompt-wit') // 以「独立失败重试草稿」发起
+  const reqClear = await waitRequest(requests, 5, '清空草稿用例请求发出')
+  expect(reqClear.body.text === '独立失败重试草稿', '清空草稿用例原始草稿应正确')
+  const editor2 = page.locator('[contenteditable="true"]').first()
+  await editor2.click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.press('Backspace') // 生成中把草稿清空
   await page.waitForTimeout(500)
-  expect((await page.locator('[data-dsh-pw-preview]').count()) > 0, '点击该会话后仍应看到预览结果')
+  reqClear.release(okBody('RESULT_CLEARDRAFT_不该静默覆盖'))
+  const staleBar = page.locator('[data-dsh-pw-preview][data-dsh-pw-status="stale"]')
+  await staleBar.waitFor({ state: 'visible', timeout: 5000 })
+  expect(
+    (await page.locator('.dsh-pw-preview-warn').innerText()).includes('草稿已修改'),
+    '清空草稿后也应提示已修改',
+  )
+  const clearActions = await staleBar.locator('.dsh-pw-btn').allInnerTexts()
+  expect(
+    clearActions.some((x) => x.includes('覆盖并发送')),
+    '清空草稿后应给「覆盖并发送」',
+  )
+  expect(
+    clearActions.some((x) => x.includes('仅替换草稿')),
+    '清空草稿后应给「仅替换草稿」',
+  )
+  expect(
+    clearActions.some((x) => x.includes('放弃')),
+    '清空草稿后应给「放弃」',
+  )
+  await h.shot('clear-draft-stale')
+  await staleBar.locator('.dsh-pw-btn').last().click() // 放弃
+  await page.waitForTimeout(300)
+  expect((await readEntry(page, sidA)) === null, '清空草稿用放弃后应消费即清')
 
-  // ---------------- AC5/AC13：改草稿不静默覆盖，标记为过期并给三选 ----------------
-  await h.typeDraft(page, '再补充一点')
-  await page.waitForTimeout(700)
+  // ---- 显式「确认取消」分支：确认后才 abort，迟到响应也不能复活结果 ----
+  await page.locator('[contenteditable="true"]').first().click()
+  await page.keyboard.press('Control+A')
+  await page.keyboard.type('确认取消用例草稿')
+  await page.waitForTimeout(500)
+  await h.clickAttr(page, 'data-dsh-prompt-wit')
+  await waitRequest(requests, 6, '确认取消用例请求发出')
+  await page.locator('[data-dsh-prompt-wit]').first().click()
+  await page.locator('[data-dsh-pw-cancel-confirm]').waitFor({ state: 'visible', timeout: 5000 })
+  expect(requestFailures.length === 0, '只打开确认框不能 abort')
+  await page.locator('[data-dsh-pw-cancel-yes]').click()
+  await waitUntil(() => requestFailures.length > 0, '确认取消后请求 abort')
+  await page.waitForTimeout(300)
   expect(
-    (await page.locator('[data-dsh-pw-preview][data-dsh-pw-status="stale"]').count()) > 0,
-    '改草稿后预览条应转为 stale 态',
+    (await page.locator('[data-dsh-prompt-wit]').first().getAttribute('data-state')) !== 'loading',
+    '取消后按钮应不再 loading',
   )
-  expect(
-    (await page.locator('.dsh-pw-preview-warn').count()) > 0,
-    'stale 时应显示「草稿已修改」提示',
-  )
-  const staleButtons = await page.locator('[data-dsh-pw-preview] .dsh-pw-btn').allInnerTexts()
-  expect(
-    staleButtons.some((x) => x.includes('覆盖并发送')),
-    'stale 态应给「覆盖并发送」',
-  )
-  expect(
-    staleButtons.some((x) => x.includes('放弃')),
-    'stale 态应给「放弃」',
-  )
-  await h.shot('e-stale-warning')
+  expect((await readEntry(page, sidA)) === null, '确认取消应清 A 条目')
+  requests[5].release(okBody('SHOULD_NOT_REAPPEAR'))
+  await page.waitForTimeout(500)
+  expect((await readEntry(page, sidA)) === null, '取消后的迟到响应不能复活 A')
+  expect((await readEntry(page, sidB))?.result === 'RESULT_B_隔离完成', '取消 A 不能影响 B')
 
-  // ---------------- AC8：消费即清（点「放弃」后预览/标记/持久化全清） ----------------
-  await page.locator('[data-dsh-pw-preview] .dsh-pw-btn').last().click() // 放弃
-  await page.waitForTimeout(700)
-  expect((await page.locator('[data-dsh-pw-preview]').count()) === 0, '放弃后预览条应消失')
-  expect((await page.locator('[data-dsh-pw-mark]').count()) === 0, '放弃后会话行标记应消失')
-  const afterConsume = await page.evaluate((key) => sessionStorage.getItem(key), DONE_KEY(sid))
-  expect(afterConsume === null, '放弃后持久化记录应被清除（消费即清）')
+  emit('session-switch-observations', 'ok', {
+    sidA,
+    sidB,
+    requestCount: requests.length,
+    requestFailures,
+    fulfillErrors,
+    finalA: await readEntry(page, sidA),
+    finalB: await readEntry(page, sidB),
+  })
 }
