@@ -867,8 +867,10 @@ window.__ModuleLoader__.load({
         return h(PreviewErrorBar, { entry, t, onRetry, onCancel: onConsume })
       }
 
-      // 草稿在补全期间被改动：不静默覆盖，给「覆盖并发送 / 仅替换 / 放弃」三选。
-      const stale = currentDraft.trim() !== '' && currentDraft !== entry.original
+      // 草稿在补全期间被改动（含被清空/改成纯空白）：都算过期，不静默覆盖。
+      // 曾经的 `currentDraft.trim() !== ''` 前置会把「清空草稿」漏判为非过期，
+      // 结果照普通采用按钮静默盖掉用户改动——这正是要堵的洞。
+      const stale = currentDraft !== entry.original
 
       return h(
         'div',
