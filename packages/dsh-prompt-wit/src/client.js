@@ -32,6 +32,24 @@ window.__ModuleLoader__.load({
     const MODE_ORDER = ['two-step', 'one-step']
     /** 风格说明悬浮框的 id（供菜单项 aria-describedby 指向）。 */
     const POPOVER_ID = 'dsh-pw-style-info'
+    /** 「可编辑预览条」（功能 A）开关的存储键；默认关。 */
+    const PREVIEW_KEY = 'dsh-prompt-wit.previewDock'
+    /**
+     * 跨组件极简发布订阅：PolishButton 成功后把结果放这里，PreviewDock 订阅消费。
+     * value = { sessionId, original, text } | null。
+     */
+    const previewBus = {
+      value: null,
+      subs: new Set(),
+      set(v) {
+        this.value = v
+        this.subs.forEach((f) => f())
+      },
+      subscribe(f) {
+        this.subs.add(f)
+        return () => this.subs.delete(f)
+      },
+    }
 
     const CSS = `
 .dsh-pw-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -91,6 +109,31 @@ window.__ModuleLoader__.load({
 }
 .dsh-pw-popover-desc { margin: 0 0 4px; }
 .dsh-pw-popover-mag { margin: 0; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-preview {
+  display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box;
+  padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
+}
+.dsh-pw-preview-title { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.dsh-pw-preview-text {
+  width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; padding: 6px 8px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, transparent); color: var(--dsw-alias-label-primary);
+  font: inherit; font-size: 13px; line-height: 18px;
+}
+.dsh-pw-preview-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dsh-pw-btn {
+  padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px;
+  background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px;
+  cursor: pointer;
+}
+.dsh-pw-btn:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
+.dsh-pw-btn-primary { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+.dsh-pw-settings { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
+.dsh-pw-settings-title { margin: 0 0 2px; font-size: 14px; color: var(--dsw-alias-label-primary); }
+.dsh-pw-settings label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-primary); cursor: pointer; }
+.dsh-pw-settings-hint { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
 `
 
     /** 「妙思」图标：一笔星芒，取「妙/思」的灵光意。 */
@@ -229,6 +272,108 @@ window.__ModuleLoader__.load({
       } catch {
         /* 隐私模式/配额满：仅丢失偏好，不影响本次选择 */
       }
+    }
+
+    /** 「可编辑预览条」是否开启（默认关；只在点击触发时读一次）。 */
+    function readPreviewDock() {
+      try {
+        return window.localStorage.getItem(PREVIEW_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+
+    function writePreviewDock(on) {
+      try {
+        window.localStorage.setItem(PREVIEW_KEY, on ? '1' : '0')
+      } catch {
+        /* 隐私模式/配额满：仅丢失偏好，不影响本次选择 */
+      }
+    }
+
+    /** 补全结果的可编辑预览条：采用前不动原草稿。 */
+    function PreviewDock(props) {
+      const { sessionId, inputActions, t } = props
+      const initial = previewBus.value
+      const [value, setValue] = useState(initial)
+      const [edited, setEdited] = useState(initial !== null ? initial.text : '')
+
+      // 订阅发布总线；返回的 unsubscribe 在卸载时清理，避免泄漏。
+      useEffect(
+        () =>
+          previewBus.subscribe(() => {
+            const next = previewBus.value
+            setValue(next)
+            if (next !== null) setEdited(next.text)
+          }),
+        [],
+      )
+
+      if (value === null || value.sessionId !== sessionId) return null
+
+      const adoptSend = () => {
+        previewBus.set(null)
+        inputActions?.setDraft(edited)
+        inputActions?.submit?.()
+      }
+      const adoptOnly = () => {
+        previewBus.set(null)
+        inputActions?.setDraft(edited)
+      }
+      const cancel = () => previewBus.set(null)
+
+      return h(
+        'div',
+        { className: 'dsh-pw-preview' },
+        h('div', { className: 'dsh-pw-preview-title' }, t('previewTitle')),
+        h('textarea', {
+          className: 'dsh-pw-preview-text',
+          value: edited,
+          onChange: (event) => setEdited(event.target.value),
+        }),
+        h(
+          'div',
+          { className: 'dsh-pw-preview-actions' },
+          h(
+            'button',
+            { type: 'button', className: 'dsh-pw-btn dsh-pw-btn-primary', onClick: adoptSend },
+            t('adoptSend'),
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'dsh-pw-btn', onClick: adoptOnly },
+            t('adoptOnly'),
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'dsh-pw-btn', onClick: cancel },
+            t('cancelPreview'),
+          ),
+        ),
+      )
+    }
+
+    /** 设置页：一个开关控制「可编辑预览条」。切换即写 localStorage。 */
+    function PromptWitSettings(props) {
+      const { t } = props
+      const [on, setOn] = useState(readPreviewDock)
+      const toggle = (event) => {
+        const next = event.target.checked
+        setOn(next)
+        writePreviewDock(next)
+      }
+      return h(
+        'div',
+        { className: 'dsh-pw-settings' },
+        h('h3', { className: 'dsh-pw-settings-title' }, t('settingsTitle')),
+        h(
+          'label',
+          null,
+          h('input', { type: 'checkbox', checked: on, onChange: toggle }),
+          h('span', null, t('previewToggle')),
+        ),
+        h('div', { className: 'dsh-pw-settings-hint' }, t('previewHint')),
+      )
     }
 
     function PolishButton(props) {
@@ -380,6 +525,12 @@ window.__ModuleLoader__.load({
             typeof payload.text === 'string' &&
             payload.text.trim() !== ''
           ) {
+            // 功能 A 开启：不直接回填，交给可编辑预览条（原草稿不动）。
+            if (readPreviewDock()) {
+              previewBus.set({ sessionId, original, text: payload.text })
+              setStatus('idle')
+              return
+            }
             awaitingApplyRef.current = true
             setDraft(payload.text)
             setBackup({ before: original, after: payload.text })
@@ -576,6 +727,13 @@ window.__ModuleLoader__.load({
                 modeMenu: '补全方式',
                 'mode.two-step': '两步（更准）',
                 'mode.one-step': '一步（更快）',
+                settingsTitle: '妙思',
+                previewTitle: '妙思补全预览 · 可编辑',
+                adoptSend: '采用并发送',
+                adoptOnly: '仅替换草稿',
+                cancelPreview: '取消',
+                previewToggle: '补全后显示可编辑预览条（A · 实验）',
+                previewHint: '关闭时为默认：结果直接回填输入框',
               },
               en: {
                 tooltip: 'Prompt Wit · polish',
@@ -606,6 +764,14 @@ window.__ModuleLoader__.load({
                 modeMenu: 'Completion mode',
                 'mode.two-step': 'Two-step (better)',
                 'mode.one-step': 'One-step (faster)',
+                settingsTitle: 'Prompt Wit',
+                previewTitle: 'Prompt Wit preview · editable',
+                adoptSend: 'Adopt & send',
+                adoptOnly: 'Replace draft only',
+                cancelPreview: 'Cancel',
+                previewToggle: 'Show an editable preview bar after completion (A · experimental)',
+                previewHint:
+                  'Off is the default: the result is written straight into the composer.',
               },
             }),
           'prompt-wit: dictionaries',
@@ -620,6 +786,31 @@ window.__ModuleLoader__.load({
               inject: () => ({ t }),
             },
             PolishButton,
+          ),
+        )
+        // 功能 A：补全结果的可编辑预览条（默认关；开关在设置里）。
+        ctx.slots.inject('conversation.input.dock', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.input.dock',
+              id: 'prompt-wit-preview',
+              order: 30,
+              inject: () => ({ t }),
+            },
+            PreviewDock,
+          ),
+        )
+        // 设置页：一个开关控制预览条。
+        ctx.slots.inject('settings.section', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: 'prompt-wit',
+              order: 60,
+              label: t('settingsTitle'),
+              inject: () => ({ t }),
+            },
+            PromptWitSettings,
           ),
         )
       },
