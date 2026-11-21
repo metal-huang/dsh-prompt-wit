@@ -5,7 +5,7 @@
  *
  * - 左键：润色当前草稿；右键（或 Shift+F10）：切换风格（平衡 / 精简 / 详细 / 代码），
  *   选择持久化在 localStorage，默认「平衡」。
- * - 草稿为空且无改写结果时不显示；生成中显示转圈，再点一次取消并恢复原文；
+ * - 草稿为空且无改写结果时不显示；生成中显示转圈，悬浮提示「点击取消」、再点弹确认框才真正取消；
  * - 成功后按钮变回退箭头，原文本一键可回；编辑过改写文本则备份失效；
  * - 失败不改动草稿，原因写在 tooltip。
  *
@@ -35,14 +35,73 @@ window.__ModuleLoader__.load({
     /** 「可编辑预览条」（功能 A）开关的存储键；默认关。 */
     const PREVIEW_KEY = 'dsh-prompt-wit.previewDock'
     /**
-     * 跨组件极简发布订阅：PolishButton 成功后把结果放这里，PreviewDock 订阅消费。
-     * value = { sessionId, original, text } | null。
+     * 按会话保存补全态。结果的生命周期不能再绑在按钮组件上——组件会随切换会话卸载，
+     * 结果就会凭空消失（这正是要修的 bug）。entry.status ∈ pending/done/error，
+     * controller 不入 entry（也绝不进持久化），只活在 RUNS 里供用户显式取消。
      */
-    const previewBus = {
-      value: null,
+    const POLISH_KEY_PREFIX = 'dsh-prompt-wit.polishResult.'
+    /** 在途请求的中止句柄，按会话隔离；只有用户点「取消」才会 abort。 */
+    const RUNS = new Map()
+    /**
+     * 当前挂载的按钮实例，按会话登记。请求完成时据此判断「该会话是不是正开着」：
+     * 决定贴回草稿，还是把结果留在 store 等用户切回来。
+     */
+    const LIVE_MOUNTS = new Map()
+
+    function storeKey(sessionId) {
+      return typeof sessionId === 'string' ? sessionId : ''
+    }
+
+    /** 把已完成/失败结果写进 sessionStorage：整页刷新后据此恢复标记与预览。 */
+    function persistEntry(key, entry) {
+      try {
+        window.sessionStorage.setItem(
+          POLISH_KEY_PREFIX + key,
+          JSON.stringify({
+            status: entry.status,
+            original: entry.original,
+            result: entry.result,
+            style: entry.style,
+            mode: entry.mode,
+            error: entry.error ?? null,
+            finishedAt: entry.finishedAt,
+          }),
+        )
+      } catch {
+        /* 隐私模式/配额满：只丢持久化，内存态仍可用 */
+      }
+    }
+
+    function clearPersisted(key) {
+      try {
+        window.sessionStorage.removeItem(POLISH_KEY_PREFIX + key)
+      } catch {
+        /* 忽略 */
+      }
+    }
+
+    const polishStore = {
+      entries: new Map(),
       subs: new Set(),
-      set(v) {
-        this.value = v
+      get(sessionId) {
+        return this.entries.get(storeKey(sessionId))
+      },
+      set(sessionId, entry) {
+        const key = storeKey(sessionId)
+        this.entries.set(key, entry)
+        // pending 不落盘：刷新本就丢在途，只保已完成/失败结果。
+        if (entry.status === 'done' || entry.status === 'error') persistEntry(key, entry)
+        else clearPersisted(key)
+        this.notify()
+      },
+      /** 消费即清：采用/取消后删条目与持久化，刷新不再出现。 */
+      consume(sessionId) {
+        const key = storeKey(sessionId)
+        const had = this.entries.delete(key)
+        clearPersisted(key)
+        if (had) this.notify()
+      },
+      notify() {
         this.subs.forEach((f) => f())
       },
       subscribe(f) {
@@ -50,6 +109,200 @@ window.__ModuleLoader__.load({
         return () => this.subs.delete(f)
       },
     }
+
+    /** 把一条 sessionStorage 原始串还原成 store entry；非法/非终态返回 undefined。 */
+    function parsePersistedEntry(raw) {
+      let parsed
+      try {
+        parsed = JSON.parse(raw ?? 'null')
+      } catch {
+        return undefined
+      }
+      if (!parsed || (parsed.status !== 'done' && parsed.status !== 'error')) return undefined
+      return {
+        status: parsed.status,
+        original: typeof parsed.original === 'string' ? parsed.original : '',
+        result: typeof parsed.result === 'string' ? parsed.result : '',
+        style: parsed.style,
+        mode: parsed.mode,
+        error: typeof parsed.error === 'string' ? parsed.error : undefined,
+        startedAt: 0,
+        finishedAt: Number(parsed.finishedAt) || 0,
+      }
+    }
+
+    /** factory 内一次性水合：把 sessionStorage 里 done/error 记录恢复进 store。 */
+    function hydratePolishStore() {
+      try {
+        const storage = window.sessionStorage
+        const keys = []
+        for (let i = 0; i < storage.length; i += 1) {
+          const key = storage.key(i)
+          if (typeof key === 'string' && key.startsWith(POLISH_KEY_PREFIX)) keys.push(key)
+        }
+        for (const key of keys) {
+          const entry = parsePersistedEntry(storage.getItem(key))
+          if (entry !== undefined)
+            polishStore.entries.set(key.slice(POLISH_KEY_PREFIX.length), entry)
+        }
+      } catch {
+        /* 水合失败就按空 store 处理 */
+      }
+    }
+
+    /** 订阅某会话的补全态；sessionId 变化时重读，后台完成能实时刷新。 */
+    function usePolishEntry(sessionId) {
+      const [entry, setEntry] = useState(() => polishStore.get(sessionId))
+      useEffect(() => {
+        const read = () => setEntry(polishStore.get(sessionId))
+        read()
+        return polishStore.subscribe(read)
+      }, [sessionId])
+      return entry
+    }
+
+    /** 记一次失败态（持久化，切回/刷新都能看到并重试）。 */
+    function setPolishError(sessionId, { original, style, mode, error, startedAt }) {
+      polishStore.set(sessionId, {
+        status: 'error',
+        original,
+        result: '',
+        style,
+        mode,
+        error,
+        startedAt,
+        finishedAt: Date.now(),
+      })
+    }
+
+    /** 真正发请求并解析 JSON；sessionId 为空则不带（与旧行为一致）。 */
+    async function postPolish({ sessionId, text, style, mode, signal }) {
+      const body = { text, style, mode }
+      if (typeof sessionId === 'string' && sessionId !== '') body.sessionId = sessionId
+      const response = await fetch(ROUTE, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal,
+      })
+      const payload = await response.json().catch(() => undefined)
+      return { response, payload }
+    }
+
+    /**
+     * 发起一次补全，把生命周期交给 polishStore：组件卸载/切会话都不中止，
+     * 只有用户显式取消才 abort。完成时再决定「即时回填」还是「留在 store」。
+     */
+    async function polishRequest({ sessionId, text, style, mode, t }) {
+      const key = storeKey(sessionId)
+      RUNS.get(key)?.abort()
+      const controller = new AbortController()
+      RUNS.set(key, controller)
+      const startedAt = Date.now()
+      polishStore.set(sessionId, {
+        status: 'pending',
+        original: text,
+        result: '',
+        style,
+        mode,
+        error: undefined,
+        startedAt,
+        finishedAt: 0,
+      })
+      let result
+      try {
+        result = await postPolish({ sessionId, text, style, mode, signal: controller.signal })
+      } catch (error) {
+        // 已被更新的请求或取消抢先接管：这一次的异常无需再改状态。
+        if (RUNS.get(key) !== controller) return
+        RUNS.delete(key)
+        if (error?.name === 'AbortError' || controller.signal.aborted) {
+          polishStore.consume(sessionId)
+          return
+        }
+        setPolishError(sessionId, {
+          original: text,
+          style,
+          mode,
+          error: error instanceof Error ? error.message : String(error),
+          startedAt,
+        })
+        return
+      }
+      if (RUNS.get(key) !== controller) return
+      RUNS.delete(key)
+      settlePolish({ sessionId, text, style, mode, startedAt, ...result, t })
+    }
+
+    /** 响应是否可作为「补全成功」采用（非空文本 + ok）。 */
+    function isPolishSuccess(response, payload) {
+      return (
+        response.ok &&
+        payload?.ok === true &&
+        typeof payload.text === 'string' &&
+        payload.text.trim() !== ''
+      )
+    }
+
+    /** 该会话此刻是否应即时回填草稿：正开着 + 草稿没变 + 功能A关闭。 */
+    function shouldApplyNow(mount, text) {
+      return mount !== undefined && mount.getDraft() === text && !readPreviewDock()
+    }
+
+    /** 记一次成功态（持久化，切回/刷新都能看到标记与预览）。 */
+    function setPolishDone(sessionId, { original, result, style, mode, startedAt }) {
+      polishStore.set(sessionId, {
+        status: 'done',
+        original,
+        result,
+        style,
+        mode,
+        error: undefined,
+        startedAt,
+        finishedAt: Date.now(),
+      })
+    }
+
+    /** 完成一次成功/失败：会话正开着就贴回草稿，否则留在 store 等用户回来。 */
+    function settlePolish({ sessionId, text, style, mode, startedAt, response, payload, t }) {
+      // 草稿已足够清晰、模型原样返回：不换成改写/回退态，也不留标记。
+      if (payload?.ok === true && payload.noChange === true) {
+        polishStore.consume(sessionId)
+        return
+      }
+      if (!isPolishSuccess(response, payload)) {
+        setPolishError(sessionId, {
+          original: text,
+          style,
+          mode,
+          error: (typeof payload?.error === 'string' ? payload.error : '') || t('failed'),
+          startedAt,
+        })
+        return
+      }
+      const mount = LIVE_MOUNTS.get(storeKey(sessionId))
+      // 只有「该会话正开着 + 草稿没被改动 + 功能A关闭」才照旧即时回填；
+      // 其余（已切走 / 改了草稿 / 功能A开启）一律留在 store，由预览条呈现。
+      if (shouldApplyNow(mount, text)) {
+        polishStore.consume(sessionId)
+        mount.applyResult(payload.text, text)
+        return
+      }
+      setPolishDone(sessionId, { original: text, result: payload.text, style, mode, startedAt })
+    }
+
+    /** 用户显式取消：abort 在途请求并清掉该会话条目；切会话绝不会走到这里。 */
+    function cancelPolish(sessionId) {
+      const key = storeKey(sessionId)
+      const controller = RUNS.get(key)
+      if (controller !== undefined) {
+        RUNS.delete(key)
+        controller.abort()
+      }
+      polishStore.consume(sessionId)
+    }
+
+    hydratePolishStore()
 
     const CSS = `
 .dsh-pw-wrap { position: relative; display: inline-flex; align-items: center; }
@@ -155,13 +408,38 @@ window.__ModuleLoader__.load({
 .dsh-pw-settings-title { margin: 0 0 2px; font-size: 14px; color: var(--dsw-alias-label-primary); }
 .dsh-pw-settings label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-primary); cursor: pointer; }
 .dsh-pw-settings-hint { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-cancel-hint {
+  position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 1200;
+  padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+  background: var(--dsw-alias-bg-overlay, #1f1f1f); color: var(--dsw-alias-label-primary);
+  font-size: 11px; line-height: 16px; pointer-events: none;
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
+}
+.dsh-pw-confirm {
+  position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 1300;
+  display: flex; flex-direction: column; gap: 6px; min-width: 180px; padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-lg, 12px);
+  background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay)); color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
+}
+.dsh-pw-confirm-title { font-size: 13px; line-height: 18px; }
+.dsh-pw-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.dsh-pw-preview-error { font-size: 13px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.dsh-pw-preview-warn { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-row-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; flex: none; color: var(--dsw-alias-brand-primary);
+}
+.dsh-pw-row-mark[data-dsh-pw-status="error"] { color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-hover { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.dsh-pw-hover-icon { display: inline-flex; flex: none; color: var(--dsw-alias-brand-primary); }
 `
 
-    /** 「妙思」图标：一笔星芒，取「妙/思」的灵光意。 */
-    function SparkIcon() {
+    /** 「妙思」图标：一笔星芒，取「妙/思」的灵光意。size 可调，会话行标记用极小尺寸。 */
+    function SparkIcon({ size = 16 } = {}) {
       return h(
         'svg',
-        { viewBox: '0 0 16 16', width: 16, height: 16, fill: 'none', 'aria-hidden': true },
+        { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
         h('path', {
           fill: 'currentColor',
           d: 'M8 1.2c.28 0 .52.19.58.46l.72 3.15c.12.53.54.95 1.07 1.07l3.15.72a.6.6 0 0 1 0 1.17l-3.15.72a1.6 1.6 0 0 0-1.07 1.07l-.72 3.15a.6.6 0 0 1-1.17 0l-.72-3.15a1.6 1.6 0 0 0-1.07-1.07l-3.15-.72a.6.6 0 0 1 0-1.17l3.15-.72A1.6 1.6 0 0 0 6.7 4.81l.72-3.15A.6.6 0 0 1 8 1.2Z',
@@ -422,120 +700,230 @@ window.__ModuleLoader__.load({
       return nodes
     }
 
-    /** 补全结果的可编辑预览条：采用前不动原草稿；宽度对齐主输入框卡片。 */
-    function PreviewDock(props) {
-      const { sessionId, inputActions, t } = props
-      const initial = previewBus.value
-      const [value, setValue] = useState(initial)
-      const [text, setText] = useState(initial !== null ? initial.text : '')
-      const [mode, setMode] = useState(() => readPreviewMode(sessionId))
-
-      // 订阅发布总线；返回的 unsubscribe 在卸载时清理，避免泄漏。
-      useEffect(
-        () =>
-          previewBus.subscribe(() => {
-            const next = previewBus.value
-            setValue(next)
-            if (next !== null) setText(next.text)
-          }),
-        [],
+    /** 失败态预览条：明确错误文案 + 一键重试（用户点才重发，不自动）。 */
+    function PreviewErrorBar({ entry, t, onRetry, onCancel }) {
+      return h(
+        'div',
+        { className: 'dsh-pw-preview', 'data-dsh-pw-preview': '', 'data-dsh-pw-status': 'error' },
+        h(
+          'div',
+          { className: 'dsh-pw-preview-head' },
+          h('div', { className: 'dsh-pw-preview-title' }, t('previewTitleError')),
+        ),
+        h('div', { className: 'dsh-pw-preview-error' }, entry.error || t('failed')),
+        h(
+          'div',
+          { className: 'dsh-pw-preview-actions' },
+          h(
+            'button',
+            { type: 'button', className: 'dsh-pw-btn dsh-pw-btn-primary', onClick: onRetry },
+            t('retry'),
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'dsh-pw-btn', onClick: onCancel },
+            t('cancelPreview'),
+          ),
+        ),
       )
+    }
+
+    /** 预览条按钮区：草稿被改动时给「覆盖并发送 / 仅替换 / 放弃」，否则常规采用三键。 */
+    function PreviewActions({ stale, text, t, onFinish, onConsume }) {
+      const buttons = stale
+        ? [
+            [t('overwriteSend'), 'dsh-pw-btn dsh-pw-btn-primary', true],
+            [t('overwriteOnly'), 'dsh-pw-btn', false],
+          ]
+        : [
+            [t('adoptSend'), 'dsh-pw-btn dsh-pw-btn-primary', true],
+            [t('adoptOnly'), 'dsh-pw-btn', false],
+          ]
+      return h(
+        'div',
+        { className: 'dsh-pw-preview-actions' },
+        buttons.map(([label, cls, send]) =>
+          h(
+            'button',
+            { key: label, type: 'button', className: cls, onClick: () => onFinish(text, send) },
+            label,
+          ),
+        ),
+        h(
+          'button',
+          { type: 'button', className: 'dsh-pw-btn', onClick: onConsume },
+          stale ? t('discard') : t('cancelPreview'),
+        ),
+      )
+    }
+
+    /** 预览条头部：标题 + 预览/编辑切换。 */
+    function PreviewHead({ stale, mode, t, onChooseMode }) {
+      return h(
+        'div',
+        { className: 'dsh-pw-preview-head' },
+        h(
+          'div',
+          { className: 'dsh-pw-preview-title' },
+          stale ? t('staleTitle') : t('previewTitle'),
+        ),
+        h(
+          'div',
+          { className: 'dsh-pw-preview-tabs' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-pw-tab',
+              'aria-pressed': mode === 'preview',
+              onClick: () => onChooseMode('preview'),
+            },
+            t('previewTabPreview'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dsh-pw-tab',
+              'aria-pressed': mode === 'edit',
+              onClick: () => onChooseMode('edit'),
+            },
+            t('previewTabEdit'),
+          ),
+        ),
+      )
+    }
+
+    /** 预览条正文：编辑态给 textarea，预览态给 Markdown（拿不到组件就用轻量兜底）。 */
+    function PreviewBody({ mode, text, onChange }) {
+      if (mode === 'edit') {
+        return h('textarea', {
+          className: 'dsh-pw-preview-text',
+          value: text,
+          onChange: (event) => onChange(event.target.value),
+        })
+      }
+      const Markdown = getMarkdownText()
+      return h(
+        'div',
+        { className: 'dsh-pw-preview-md' },
+        Markdown
+          ? h(Markdown, {
+              text,
+              variant: 'compact',
+              omitHtml: true,
+              labels: { code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' },
+            })
+          : renderMarkdownLite(text),
+      )
+    }
+
+    /**
+     * 补全结果的可编辑预览条：读 polishStore（按会话）。该会话有 done/error 就展开，
+     * 即使功能A平时关着——有结果时也要让用户看到并能采用。采用/取消后消费即清。
+     */
+    function PreviewDock(props) {
+      const { sessionId, useInput, inputActions, t } = props
+      const entry = usePolishEntry(sessionId)
+      const draft = useInput((state) => state.draft)
+      const currentDraft = typeof draft === 'string' ? draft : ''
+      const [mode, setMode] = useState(() => readPreviewMode(sessionId))
+      const resultText = entry !== undefined && entry.status === 'done' ? entry.result : ''
+      const [text, setText] = useState(resultText)
 
       // 会话切换时按该会话记住的态恢复（默认 preview）。
       useEffect(() => {
         setMode(readPreviewMode(sessionId))
       }, [sessionId])
 
-      if (value === null || value.sessionId !== sessionId) return null
+      // 结果变化（新结果 / 重试完成）时同步编辑框内容。
+      useEffect(() => {
+        setText(resultText)
+      }, [resultText, sessionId])
+
+      // 生成中由按钮转圈承担，预览条不出。
+      if (entry === undefined || entry.status === 'pending') return null
 
       const chooseMode = (next) => {
         setMode(next)
         writePreviewMode(sessionId, next)
       }
-      const adoptSend = () => {
-        previewBus.set(null)
-        inputActions?.setDraft(text)
-        inputActions?.submit?.()
+      const onConsume = () => polishStore.consume(sessionId)
+      const onFinish = (nextText, send) => {
+        onConsume()
+        inputActions?.setDraft(nextText)
+        if (send) inputActions?.submit?.()
       }
-      const adoptOnly = () => {
-        previewBus.set(null)
-        inputActions?.setDraft(text)
+
+      if (entry.status === 'error') {
+        const onRetry = () =>
+          polishRequest({
+            sessionId,
+            text: entry.original,
+            style: entry.style,
+            mode: entry.mode,
+            t,
+          })
+        return h(PreviewErrorBar, { entry, t, onRetry, onCancel: onConsume })
       }
-      const cancel = () => previewBus.set(null)
-      const Markdown = getMarkdownText()
+
+      // 草稿在补全期间被改动：不静默覆盖，给「覆盖并发送 / 仅替换 / 放弃」三选。
+      const stale = currentDraft.trim() !== '' && currentDraft !== entry.original
 
       return h(
         'div',
-        { className: 'dsh-pw-preview', 'data-dsh-pw-preview': '' },
+        {
+          className: 'dsh-pw-preview',
+          'data-dsh-pw-preview': '',
+          'data-dsh-pw-status': stale ? 'stale' : 'done',
+        },
+        h(PreviewHead, { stale, mode, t, onChooseMode: chooseMode }),
+        stale ? h('div', { className: 'dsh-pw-preview-warn' }, t('staleWarning')) : null,
+        h(PreviewBody, { mode, text, onChange: setText }),
+        h(PreviewActions, { stale, text, t, onFinish, onConsume }),
+      )
+    }
+
+    /**
+     * 会话行左侧的妙思标记：只有该会话有 done/error 结果时才占那一格，否则返回 null 让行保持原样。
+     * 该格忙时会被状态圆点占用、标记暂不显示（平台机制，接受）；不抢占点击，点标记=点整行进会话。
+     */
+    function SessionPolishMark({ sessionId, t }) {
+      const entry = usePolishEntry(sessionId)
+      if (entry === undefined || (entry.status !== 'done' && entry.status !== 'error')) return null
+      const done = entry.status === 'done'
+      const label = done ? t('markDone') : t('markError')
+      return h(
+        'span',
+        {
+          className: 'dsh-pw-row-mark',
+          'data-dsh-pw-mark': '',
+          'data-dsh-pw-status': entry.status,
+          title: label,
+          'aria-label': label,
+        },
+        h(SparkIcon, { size: 12 }),
+      )
+    }
+
+    /** 会话行悬浮卡片：讲清「这是什么、点了去哪」；失败态引导点击会话重试。 */
+    function SessionPolishHover({ sessionId, t }) {
+      const entry = usePolishEntry(sessionId)
+      if (entry === undefined || (entry.status !== 'done' && entry.status !== 'error')) return null
+      const done = entry.status === 'done'
+      return h(
+        'div',
+        {
+          className: 'dsh-pw-hover',
+          'data-dsh-pw-hover-mark': '',
+          'data-dsh-pw-status': entry.status,
+        },
         h(
-          'div',
-          { className: 'dsh-pw-preview-head' },
-          h('div', { className: 'dsh-pw-preview-title' }, t('previewTitle')),
-          h(
-            'div',
-            { className: 'dsh-pw-preview-tabs' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-pw-tab',
-                'aria-pressed': mode === 'preview',
-                onClick: () => chooseMode('preview'),
-              },
-              t('previewTabPreview'),
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-pw-tab',
-                'aria-pressed': mode === 'edit',
-                onClick: () => chooseMode('edit'),
-              },
-              t('previewTabEdit'),
-            ),
-          ),
+          'span',
+          { className: 'dsh-pw-hover-icon', 'aria-hidden': true },
+          h(SparkIcon, { size: 12 }),
         ),
-        mode === 'edit'
-          ? h('textarea', {
-              className: 'dsh-pw-preview-text',
-              value: text,
-              onChange: (event) => setText(event.target.value),
-            })
-          : h(
-              'div',
-              { className: 'dsh-pw-preview-md' },
-              Markdown
-                ? h(Markdown, {
-                    text,
-                    variant: 'compact',
-                    omitHtml: true,
-                    labels: {
-                      code: { copyLabel: '复制', copiedLabel: '已复制' },
-                      footnotes: '脚注',
-                    },
-                  })
-                : renderMarkdownLite(text),
-            ),
-        h(
-          'div',
-          { className: 'dsh-pw-preview-actions' },
-          h(
-            'button',
-            { type: 'button', className: 'dsh-pw-btn dsh-pw-btn-primary', onClick: adoptSend },
-            t('adoptSend'),
-          ),
-          h(
-            'button',
-            { type: 'button', className: 'dsh-pw-btn', onClick: adoptOnly },
-            t('adoptOnly'),
-          ),
-          h(
-            'button',
-            { type: 'button', className: 'dsh-pw-btn', onClick: cancel },
-            t('cancelPreview'),
-          ),
-        ),
+        h('span', null, done ? t('hoverDone') : t('hoverError')),
       )
     }
 
@@ -567,15 +955,14 @@ window.__ModuleLoader__.load({
       const draft = useInput((state) => state.draft)
       const phase = useInput((state) => state.phase)
 
-      const [status, setStatus] = useState('idle')
-      const [errorMessage, setErrorMessage] = useState(undefined)
       const [backup, setBackup] = useState(undefined)
       const [styleId, setStyleId] = useState(readStyle)
       const [modeId, setModeId] = useState(readMode)
       const [menuOpen, setMenuOpen] = useState(false)
       const [hoveredStyle, setHoveredStyle] = useState(undefined)
       const [popover, setPopover] = useState(undefined)
-      const controllerRef = useRef(undefined)
+      const [hovering, setHovering] = useState(false)
+      const [confirmCancel, setConfirmCancel] = useState(false)
       const wrapRef = useRef(null)
       const menuRef = useRef(null)
       /** 写入改写结果到观察到草稿变化之间的标记。 */
@@ -585,23 +972,32 @@ window.__ModuleLoader__.load({
       const text = typeof draft === 'string' ? draft : ''
       const hasContent = text.trim().length > 0
       const busy = phase === 'adjudicating' || phase === 'submitting'
-      const currentRef = useRef({ text, sessionId, busy })
-      currentRef.current = { text, sessionId, busy }
+      const currentRef = useRef({ text })
+      currentRef.current = { text }
 
-      // 草稿编辑 / 提交 / 切换会话都会作废在途润色。
-      useEffect(() => {
-        if (controllerRef.current === undefined) return
-        controllerRef.current.abort()
-        controllerRef.current = undefined
-        setStatus('idle')
-      }, [text, sessionId, busy])
+      // 补全态改由 store 持有（按会话）；按钮只是它的一个观察者。
+      const entry = usePolishEntry(sessionId)
+      const loading = entry !== undefined && entry.status === 'pending'
+      const errored = entry !== undefined && entry.status === 'error'
 
+      // 把本按钮登记为该会话的「活挂载点」：完成时据此判断能否就地回填草稿。
+      // 切会话会卸载本实例并注销登记，但**绝不 abort** 在途请求——结果交给 store，
+      // 这也正是「切走再回来结果还在」的关键（旧代码在此 abort，结果就丢了）。
       useEffect(() => {
-        awaitingApplyRef.current = false
-        setBackup(undefined)
-        setStatus('idle')
-        setErrorMessage(undefined)
-      }, [sessionId])
+        const key = storeKey(sessionId)
+        const mount = {
+          getDraft: () => currentRef.current.text,
+          applyResult: (resultText, original) => {
+            awaitingApplyRef.current = true
+            setDraft?.(resultText)
+            setBackup({ before: original, after: resultText })
+          },
+        }
+        LIVE_MOUNTS.set(key, mount)
+        return () => {
+          if (LIVE_MOUNTS.get(key) === mount) LIVE_MOUNTS.delete(key)
+        }
+      }, [sessionId, setDraft])
 
       // 用户已越过模型版本（继续编辑）后，回退备份失效。
       useEffect(() => {
@@ -613,16 +1009,12 @@ window.__ModuleLoader__.load({
         }
         if (same) return
         setBackup(undefined)
-        setStatus((current) => (current === 'revert' ? 'idle' : current))
       }, [text, backup])
 
-      useEffect(
-        () => () => {
-          controllerRef.current?.abort()
-          controllerRef.current = undefined
-        },
-        [],
-      )
+      // 取消确认框只在「仍在生成」时有意义；请求收尾就收起，避免残留误导。
+      useEffect(() => {
+        if (!loading) setConfirmCancel(false)
+      }, [loading])
 
       // 菜单：外部点击 / Esc / 失焦 / 滚动关闭。
       useEffect(() => {
@@ -647,17 +1039,17 @@ window.__ModuleLoader__.load({
 
       // 菜单关闭或进入 loading 时，清掉悬停档位，说明框随之消失。
       useEffect(() => {
-        if (!menuOpen || status === 'loading') setHoveredStyle(undefined)
-      }, [menuOpen, status])
+        if (!menuOpen || loading) setHoveredStyle(undefined)
+      }, [menuOpen, loading])
 
       // 悬停/聚焦某档位时，量一次菜单位置，决定说明框放左还是放右。
       useEffect(() => {
-        if (!menuOpen || hoveredStyle === undefined || status === 'loading') {
+        if (!menuOpen || hoveredStyle === undefined || loading) {
           setPopover(undefined)
           return
         }
         setPopover(popoverPlacement(wrapRef.current, menuRef.current))
-      }, [menuOpen, hoveredStyle, status])
+      }, [menuOpen, hoveredStyle, loading])
 
       const chooseStyle = useCallback((nextStyle) => {
         setStyleId(nextStyle)
@@ -671,104 +1063,37 @@ window.__ModuleLoader__.load({
         setMenuOpen(false)
       }, [])
 
-      const trigger = useCallback(async () => {
+      const trigger = useCallback(() => {
         if (typeof setDraft !== 'function') return
         const original = text
         if (original.trim() === '') return
-        controllerRef.current?.abort()
-        const controller = new AbortController()
-        controllerRef.current = controller
-        setErrorMessage(undefined)
-        setStatus('loading')
-        try {
-          const response = await fetch(ROUTE, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              text: original,
-              style: styleId,
-              mode: modeId,
-              ...(typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : {}),
-            }),
-            signal: controller.signal,
-          })
-          const payload = await response.json().catch(() => undefined)
-          if (controllerRef.current !== controller || controller.signal.aborted) return
-          controllerRef.current = undefined
-          const current = currentRef.current
-          if (current.text !== original || current.sessionId !== sessionId || current.busy) {
-            setStatus('idle')
-            return
-          }
-          // 草稿已足够清晰、模型原样返回：不换成改写/回退态，草稿不动。
-          if (payload?.ok === true && payload.noChange === true) {
-            setStatus('idle')
-            return
-          }
-          if (
-            response.ok &&
-            payload?.ok === true &&
-            typeof payload.text === 'string' &&
-            payload.text.trim() !== ''
-          ) {
-            // 功能 A 开启：不直接回填，交给可编辑预览条（原草稿不动）。
-            if (readPreviewDock()) {
-              previewBus.set({ sessionId, original, text: payload.text })
-              setStatus('idle')
-              return
-            }
-            awaitingApplyRef.current = true
-            setDraft(payload.text)
-            setBackup({ before: original, after: payload.text })
-            setStatus('revert')
-            return
-          }
-          setStatus('error')
-          setErrorMessage(typeof payload?.error === 'string' ? payload.error : t('failed'))
-        } catch (error) {
-          if (controllerRef.current !== controller) return
-          controllerRef.current = undefined
-          if (error?.name === 'AbortError') {
-            setStatus('idle')
-            return
-          }
-          setStatus('error')
-          setErrorMessage(error instanceof Error ? error.message : String(error))
-        }
+        setMenuOpen(false)
+        polishRequest({ sessionId, text: original, style: styleId, mode: modeId, t })
       }, [setDraft, text, sessionId, styleId, modeId, t])
-
-      const cancel = useCallback(() => {
-        controllerRef.current?.abort()
-        controllerRef.current = undefined
-        setStatus('idle')
-        setErrorMessage(undefined)
-      }, [])
 
       const revert = useCallback(() => {
         if (typeof setDraft !== 'function' || backup === undefined) return
         awaitingApplyRef.current = false
         setDraft(backup.before)
         setBackup(undefined)
-        setStatus('idle')
-        setErrorMessage(undefined)
       }, [setDraft, backup])
 
       if (typeof setDraft !== 'function') return null
-      const loading = status === 'loading'
-      const reverting = status === 'revert' && backup !== undefined
+      const reverting = backup !== undefined && !loading
 
       const styleLabel = t(`style.${styleId}`)
-      const label =
-        errorMessage ??
-        (loading
-          ? t('polishing')
-          : reverting
-            ? t('revert')
+      const label = loading
+        ? t('polishing')
+        : reverting
+          ? t('revert')
+          : errored
+            ? entry.error || t('failed')
             : !hasContent
               ? t('empty')
-              : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`)
+              : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`
       const disabled = loading ? false : busy || !hasContent
-      const onClick = loading ? cancel : reverting ? revert : trigger
+      // 生成中单击不再直接取消：先弹确认框，点「取消」才真正 abort（AC12）。
+      const onClick = loading ? () => setConfirmCancel(true) : reverting ? revert : trigger
 
       // 当前该显示哪一档的说明框（三个条件都满足才显示）。
       const infoStyle =
@@ -836,7 +1161,12 @@ window.__ModuleLoader__.load({
         h('style', { 'data-plugin': '@local/dsh-prompt-wit' }, CSS),
         h(
           'span',
-          { className: 'dsh-pw-wrap', ref: wrapRef },
+          {
+            className: 'dsh-pw-wrap',
+            ref: wrapRef,
+            onMouseEnter: () => setHovering(true),
+            onMouseLeave: () => setHovering(false),
+          },
           h(
             'button',
             {
@@ -861,11 +1191,56 @@ window.__ModuleLoader__.load({
               disabled,
               title: label,
               'aria-label': label,
-              'aria-haspopup': 'menu',
-              'aria-expanded': menuOpen,
+              'aria-haspopup': loading ? 'dialog' : 'menu',
+              'aria-expanded': loading ? confirmCancel : menuOpen,
             },
             loading ? h(LoadingSpinner) : reverting ? h(RevertIcon) : h(SparkIcon),
           ),
+          // 生成中的悬浮引导：告诉用户「再点一下可以取消」，但不拦点击。
+          loading && hovering && !confirmCancel
+            ? h(
+                'span',
+                { className: 'dsh-pw-cancel-hint', 'data-dsh-pw-cancel-hint': '' },
+                t('cancelHint'),
+              )
+            : null,
+          // 再点一下才弹确认框；点「取消」才真正 aborted，「继续」继续跑。
+          loading && confirmCancel
+            ? h(
+                'div',
+                {
+                  className: 'dsh-pw-confirm',
+                  role: 'dialog',
+                  'aria-label': t('cancelConfirmTitle'),
+                  'data-dsh-pw-cancel-confirm': '',
+                },
+                h('div', { className: 'dsh-pw-confirm-title' }, t('cancelConfirmTitle')),
+                h(
+                  'div',
+                  { className: 'dsh-pw-confirm-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-pw-btn dsh-pw-btn-primary',
+                      'data-dsh-pw-cancel-yes': '',
+                      onClick: () => cancelPolish(sessionId),
+                    },
+                    t('cancelConfirmYes'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dsh-pw-btn',
+                      'data-dsh-pw-cancel-no': '',
+                      onClick: () => setConfirmCancel(false),
+                    },
+                    t('cancelConfirmNo'),
+                  ),
+                ),
+              )
+            : null,
           menu,
           infoStyle !== undefined
             ? h(StyleInfoPopover, {
@@ -875,6 +1250,70 @@ window.__ModuleLoader__.load({
                 t,
               })
             : null,
+        ),
+      )
+    }
+
+    /**
+     * 注册本插件所有 Slot 占位。抽成函数，让 apply 保持精简（并避免单函数过长告警）。
+     */
+    function registerEntries(ctx, t) {
+      // 输入框右侧的「妙思」按钮。
+      ctx.slots.inject('conversation.input.right', () =>
+        ctx.slots.register(
+          { name: 'conversation.input.right', id: 'prompt-wit', order: 20, inject: () => ({ t }) },
+          PolishButton,
+        ),
+      )
+      // 功能 A：补全结果的可编辑预览条（默认关；有结果时会自动展开，开关在设置里）。
+      // 挂在 input.overlay（卡片内锚点）而非 input.dock（内容区全宽）——后者会把预览放到内容区顶部、
+      // 远离输入框且宽度对不上（旧 bug）。overlay 子项按 bottom:100%+gap 贴卡片上沿、宽度随卡片。
+      ctx.slots.inject('conversation.input.overlay', () =>
+        ctx.slots.register(
+          {
+            name: 'conversation.input.overlay',
+            id: 'prompt-wit-preview',
+            order: 5,
+            inject: () => ({ t }),
+          },
+          PreviewDock,
+        ),
+      )
+      // 设置页：一个开关控制预览条。
+      ctx.slots.inject('settings.section', () =>
+        ctx.slots.register(
+          {
+            name: 'settings.section',
+            id: 'prompt-wit',
+            order: 60,
+            label: t('settingsTitle'),
+            inject: () => ({ t }),
+          },
+          PromptWitSettings,
+        ),
+      )
+      // 会话行左侧标记：该会话有 done/error 结果时占状态圆点那一格，否则整行原样。
+      ctx.slots.inject('sidebar.session.row.leading', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.session.row.leading',
+            id: 'prompt-wit-mark',
+            order: 15,
+            inject: () => ({ t }),
+          },
+          SessionPolishMark,
+        ),
+      )
+      // 会话行悬浮卡片文案：讲清「补全完成了/失败了，点会话去看/重试」。
+      ctx.slots.inject('sidebar.session.row.hover', () =>
+        ctx.slots.register(
+          {
+            name: 'sidebar.session.row.hover',
+            id: 'prompt-wit-hover',
+            order: 15,
+            inject: () => ({ t }),
+          },
+          SessionPolishHover,
         ),
       )
     }
@@ -922,6 +1361,21 @@ window.__ModuleLoader__.load({
                 previewHint: '关闭时为默认：结果直接回填输入框',
                 previewTabPreview: '预览',
                 previewTabEdit: '编辑',
+                previewTitleError: '妙思补全失败',
+                staleTitle: '妙思补全结果 · 草稿已修改',
+                staleWarning: '你的草稿已修改，采用会覆盖当前草稿',
+                overwriteSend: '覆盖并发送',
+                overwriteOnly: '仅替换草稿',
+                discard: '放弃',
+                retry: '重试',
+                cancelHint: '点击取消',
+                cancelConfirmTitle: '是否取消补全？',
+                cancelConfirmYes: '取消',
+                cancelConfirmNo: '继续',
+                markDone: '妙思补全已完成',
+                markError: '妙思补全失败',
+                hoverDone: '妙思补全已完成 · 点击会话查看',
+                hoverError: '妙思补全失败 · 点击会话重试',
               },
               en: {
                 tooltip: 'Prompt Wit · polish',
@@ -962,49 +1416,27 @@ window.__ModuleLoader__.load({
                   'Off is the default: the result is written straight into the composer.',
                 previewTabPreview: 'Preview',
                 previewTabEdit: 'Edit',
+                previewTitleError: 'Prompt Wit polish failed',
+                staleTitle: 'Prompt Wit result · draft changed',
+                staleWarning: 'Your draft changed; adopting overwrites the current draft',
+                overwriteSend: 'Overwrite & send',
+                overwriteOnly: 'Replace draft only',
+                discard: 'Discard',
+                retry: 'Retry',
+                cancelHint: 'Click to cancel',
+                cancelConfirmTitle: 'Cancel polishing?',
+                cancelConfirmYes: 'Cancel',
+                cancelConfirmNo: 'Continue',
+                markDone: 'Prompt Wit polish done',
+                markError: 'Prompt Wit polish failed',
+                hoverDone: 'Prompt Wit polish done · click the session to view',
+                hoverError: 'Prompt Wit polish failed · click the session to retry',
               },
             }),
           'prompt-wit: dictionaries',
         )
         const t = ctx.locale.bind(NS)
-        ctx.slots.inject('conversation.input.right', () =>
-          ctx.slots.register(
-            {
-              name: 'conversation.input.right',
-              id: 'prompt-wit',
-              order: 20,
-              inject: () => ({ t }),
-            },
-            PolishButton,
-          ),
-        )
-        // 功能 A：补全结果的可编辑预览条（默认关；开关在设置里）。
-        // 挂在 input.overlay（卡片内锚点）而非 input.dock（内容区全宽）——后者会把预览放到内容区顶部、
-        // 远离输入框且宽度对不上（旧 bug）。overlay 子项按 bottom:100%+gap 贴卡片上沿、宽度随卡片。
-        ctx.slots.inject('conversation.input.overlay', () =>
-          ctx.slots.register(
-            {
-              name: 'conversation.input.overlay',
-              id: 'prompt-wit-preview',
-              order: 5,
-              inject: () => ({ t }),
-            },
-            PreviewDock,
-          ),
-        )
-        // 设置页：一个开关控制预览条。
-        ctx.slots.inject('settings.section', () =>
-          ctx.slots.register(
-            {
-              name: 'settings.section',
-              id: 'prompt-wit',
-              order: 60,
-              label: t('settingsTitle'),
-              inject: () => ({ t }),
-            },
-            PromptWitSettings,
-          ),
-        )
+        registerEntries(ctx, t)
       },
     }
   },
