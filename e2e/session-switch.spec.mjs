@@ -1,4 +1,4 @@
-/* global localStorage, sessionStorage, setTimeout */
+/* global localStorage, sessionStorage, setTimeout, window, document */
 // 切会话保留补全结果 —— 真实双会话 E2E。
 //
 // 覆盖要点（全部用真实 UI 与真实请求，不注入 store、不手工写 sessionStorage）：
@@ -39,6 +39,64 @@ async function waitRequest(requests, count, message) {
 }
 
 const okBody = (text) => ({ ok: true, style: 'balanced', mode: 'two-step', text })
+
+function normalizeText(value) {
+  return String(value ?? '')
+    .replace(/\u200b/g, '')
+    .trim()
+}
+
+/** 用 DOM Range 全选 contenteditable 的内部内容（不依赖 Ctrl+A 是否被编辑器吃掉）。 */
+async function selectAllEditor(page) {
+  await page.evaluate(() => {
+    const el = document.querySelector('[contenteditable="true"]')
+    el.focus()
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    selection.removeAllRanges()
+    selection.addRange(range)
+  })
+}
+
+/** 可靠清空 Lexical contenteditable；失败会抛而不是默默留下残留。 */
+async function clearEditor(page, expect) {
+  const editor = page.locator('[contenteditable="true"]').first()
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await editor.click()
+    await selectAllEditor(page)
+    await page.keyboard.press('Backspace')
+    await page.waitForTimeout(150)
+    if (normalizeText(await editor.innerText()) === '') return ''
+    await selectAllEditor(page)
+    await page.keyboard.press('Delete')
+    await page.waitForTimeout(150)
+    if (normalizeText(await editor.innerText()) === '') return ''
+    await selectAllEditor(page)
+    await page.evaluate(() => document.execCommand('delete'))
+    await page.waitForTimeout(150)
+  }
+  const leftover = normalizeText(await editor.innerText())
+  expect(leftover === '', `清空编辑器失败，仍残留「${leftover}」`)
+  return ''
+}
+
+// 稳定地「设置」输入框草稿：先清空并断言为空，再键入目标文本并断言与目标一致。
+// Lexical contenteditable 上单纯 Control+A/Backspace 常清不干净（残留上一段草稿），
+// 会让「重试使用 original」「清空草稿」这类用例假阳性/不稳定，故统一走这套显式清空+断言。
+async function setDraft(page, expect, text) {
+  const editor = page.locator('[contenteditable="true"]').first()
+  const want = normalizeText(text)
+  await clearEditor(page, expect)
+  if (want !== '') {
+    await editor.click()
+    await page.keyboard.type(text)
+    await page.waitForTimeout(250)
+  }
+  const actual = normalizeText(await editor.innerText())
+  expect(actual === want, `编辑器内容应被设为「${text}」，实际「${actual}」`)
+  return actual
+}
 
 export default async function sessionSwitch({ page, h, expect, emit }) {
   const requests = []
@@ -90,7 +148,7 @@ export default async function sessionSwitch({ page, h, expect, emit }) {
   expect(typeof sidA === 'string' && sidA.length > 0, '应取得真实会话 A id')
 
   // A 的真实补全请求挂起。
-  await h.typeDraft(page, '会话A原始草稿')
+  await setDraft(page, expect, '会话A原始草稿')
   await h.clickAttr(page, 'data-dsh-prompt-wit')
   const reqA = await waitRequest(requests, 1, 'A 请求发出')
   expect(reqA.body.sessionId === sidA, 'A 请求必须携带 sidA')
@@ -109,7 +167,7 @@ export default async function sessionSwitch({ page, h, expect, emit }) {
   expect(requestFailures.length === 0, '切会话不能中止 A 请求')
 
   // B 也发真实请求并挂起，随后改草稿，验证改草稿不取消、不重发。
-  await h.typeDraft(page, '会话B原始草稿')
+  await setDraft(page, expect, '会话B原始草稿')
   await h.clickAttr(page, 'data-dsh-prompt-wit')
   const reqB = await waitRequest(requests, 2, 'B 请求发出')
   expect(reqB.body.sessionId === sidB, 'B 请求必须携带 sidB')
@@ -211,11 +269,8 @@ export default async function sessionSwitch({ page, h, expect, emit }) {
   expect((await page.locator('[data-dsh-pw-preview]').count()) === 0, '放弃后预览应消失')
 
   // 独立失败/重试：失败不自动重发，重试用 original；成功后直接回填可回退。
-  const editor = page.locator('[contenteditable="true"]').first()
-  await editor.click()
-  await page.keyboard.press('Control+A')
-  await page.keyboard.type('独立失败重试草稿')
-  await page.waitForTimeout(600)
+  // 先可靠地设置草稿，并断言编辑器里确实是这段文本（防上一段残留导致「重试正文不对」假阴性）。
+  await setDraft(page, expect, '独立失败重试草稿')
   await h.clickAttr(page, 'data-dsh-prompt-wit')
   const reqFail = await waitRequest(requests, 3, '失败用例请求发出')
   reqFail.release({ ok: false, error: '模拟故障' })
@@ -251,11 +306,9 @@ export default async function sessionSwitch({ page, h, expect, emit }) {
   await h.clickAttr(page, 'data-dsh-prompt-wit') // 以「独立失败重试草稿」发起
   const reqClear = await waitRequest(requests, 5, '清空草稿用例请求发出')
   expect(reqClear.body.text === '独立失败重试草稿', '清空草稿用例原始草稿应正确')
-  const editor2 = page.locator('[contenteditable="true"]').first()
-  await editor2.click()
-  await page.keyboard.press('Control+A')
-  await page.keyboard.press('Backspace') // 生成中把草稿清空
-  await page.waitForTimeout(500)
+  // 生成中把草稿清空，并断言编辑器确实为空（否则本用例可能假阳性）。
+  const clearedText = await setDraft(page, expect, '')
+  expect(clearedText === '', `清空草稿用例放行前编辑器必须为空，实际「${clearedText}」`)
   reqClear.release(okBody('RESULT_CLEARDRAFT_不该静默覆盖'))
   const staleBar = page.locator('[data-dsh-pw-preview][data-dsh-pw-status="stale"]')
   await staleBar.waitFor({ state: 'visible', timeout: 5000 })
@@ -282,10 +335,7 @@ export default async function sessionSwitch({ page, h, expect, emit }) {
   expect((await readEntry(page, sidA)) === null, '清空草稿用放弃后应消费即清')
 
   // ---- 显式「确认取消」分支：确认后才 abort，迟到响应也不能复活结果 ----
-  await page.locator('[contenteditable="true"]').first().click()
-  await page.keyboard.press('Control+A')
-  await page.keyboard.type('确认取消用例草稿')
-  await page.waitForTimeout(500)
+  await setDraft(page, expect, '确认取消用例草稿')
   await h.clickAttr(page, 'data-dsh-prompt-wit')
   await waitRequest(requests, 6, '确认取消用例请求发出')
   await page.locator('[data-dsh-prompt-wit]').first().click()
