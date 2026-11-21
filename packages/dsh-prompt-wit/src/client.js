@@ -110,10 +110,14 @@ window.__ModuleLoader__.load({
 .dsh-pw-popover-desc { margin: 0 0 4px; }
 .dsh-pw-popover-mag { margin: 0; color: var(--dsw-alias-label-tertiary); }
 .dsh-pw-preview {
-  display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box;
-  margin-bottom: 4px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1);
+  /* 挂在输入卡片的 input.overlay 锚点上：left/right:0 = 卡片宽；bottom:100%+8px 紧贴卡片上沿。
+     不要再用 JS 量宽度——"漂在对话里、宽度对不上"正是旧做法(量 [data-composer-card] 再做 marginLeft)造成的。 */
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30;
+  display: flex; flex-direction: column; gap: 6px; width: auto; box-sizing: border-box;
+  padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-lg, 12px);
   background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-soft, 0 6px 18px rgba(0, 0, 0, 0.12));
 }
 .dsh-pw-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dsh-pw-preview-title { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
@@ -418,35 +422,6 @@ window.__ModuleLoader__.load({
       return nodes
     }
 
-    /** 量主输入框卡片宽度与左偏，返回要加到预览卡上的内联样式；取不到返回 undefined。 */
-    function measurePreviewBox(el) {
-      if (el === null) return undefined
-      const card = document.querySelector('[data-composer-card]')
-      if (card === null) return undefined
-      const dock = el.parentElement ?? el
-      const cardRect = card.getBoundingClientRect()
-      const dockRect = dock.getBoundingClientRect()
-      return {
-        width: `${Math.round(cardRect.width)}px`,
-        marginLeft: `${Math.round(cardRect.left - dockRect.left)}px`,
-      }
-    }
-
-    /** 监听窗口 resize 与卡片尺寸变化；返回清理函数。ResizeObserver 不存在时只靠 resize。 */
-    function observePreviewBox(onChange) {
-      window.addEventListener('resize', onChange)
-      const card = document.querySelector('[data-composer-card]')
-      let observer
-      if (card !== null && typeof ResizeObserver === 'function') {
-        observer = new ResizeObserver(onChange)
-        observer.observe(card)
-      }
-      return () => {
-        window.removeEventListener('resize', onChange)
-        if (observer !== undefined) observer.disconnect()
-      }
-    }
-
     /** 补全结果的可编辑预览条：采用前不动原草稿；宽度对齐主输入框卡片。 */
     function PreviewDock(props) {
       const { sessionId, inputActions, t } = props
@@ -454,8 +429,6 @@ window.__ModuleLoader__.load({
       const [value, setValue] = useState(initial)
       const [text, setText] = useState(initial !== null ? initial.text : '')
       const [mode, setMode] = useState(() => readPreviewMode(sessionId))
-      const [box, setBox] = useState(undefined)
-      const previewRef = useRef(null)
 
       // 订阅发布总线；返回的 unsubscribe 在卸载时清理，避免泄漏。
       useEffect(
@@ -472,16 +445,6 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         setMode(readPreviewMode(sessionId))
       }, [sessionId])
-
-      // 打开预览时测量卡片宽度，并跟随窗口 resize / 卡片尺寸变化；卸载清理监听。
-      useEffect(() => {
-        if (value === null) return undefined
-        const el = previewRef.current
-        if (el === null) return undefined
-        const update = () => setBox(measurePreviewBox(el))
-        update()
-        return observePreviewBox(update)
-      }, [value])
 
       if (value === null || value.sessionId !== sessionId) return null
 
@@ -503,7 +466,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'dsh-pw-preview', ref: previewRef, style: box, 'data-dsh-pw-preview': '' },
+        { className: 'dsh-pw-preview', 'data-dsh-pw-preview': '' },
         h(
           'div',
           { className: 'dsh-pw-preview-head' },
@@ -1016,12 +979,14 @@ window.__ModuleLoader__.load({
           ),
         )
         // 功能 A：补全结果的可编辑预览条（默认关；开关在设置里）。
-        ctx.slots.inject('conversation.input.dock', () =>
+        // 挂在 input.overlay（卡片内锚点）而非 input.dock（内容区全宽）——后者会把预览放到内容区顶部、
+        // 远离输入框且宽度对不上（旧 bug）。overlay 子项按 bottom:100%+gap 贴卡片上沿、宽度随卡片。
+        ctx.slots.inject('conversation.input.overlay', () =>
           ctx.slots.register(
             {
-              name: 'conversation.input.dock',
+              name: 'conversation.input.overlay',
               id: 'prompt-wit-preview',
-              order: 30,
+              order: 5,
               inject: () => ({ t }),
             },
             PreviewDock,
