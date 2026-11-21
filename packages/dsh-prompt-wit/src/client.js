@@ -111,16 +111,33 @@ window.__ModuleLoader__.load({
 .dsh-pw-popover-mag { margin: 0; color: var(--dsw-alias-label-tertiary); }
 .dsh-pw-preview {
   display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box;
-  padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px;
+  margin-bottom: 4px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg, 12px);
   background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
-  box-shadow: var(--dsw-elevation-prominent, 0 8px 24px rgba(0, 0, 0, 0.18));
 }
+.dsh-pw-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dsh-pw-preview-title { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-secondary); }
+.dsh-pw-preview-tabs { display: flex; gap: 4px; flex: none; }
+.dsh-pw-tab {
+  padding: 2px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px;
+  background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px;
+  cursor: pointer;
+}
+.dsh-pw-tab[aria-pressed="true"] { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
 .dsh-pw-preview-text {
-  width: 100%; box-sizing: border-box; min-height: 76px; resize: vertical; padding: 6px 8px;
+  width: 100%; box-sizing: border-box; min-height: 76px; max-height: 360px; resize: vertical;
+  overflow: auto; padding: 6px 8px;
   border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
   background: var(--dsw-alias-bg-layer-2, transparent); color: var(--dsw-alias-label-primary);
   font: inherit; font-size: 13px; line-height: 18px;
+}
+.dsh-pw-preview-md { max-height: 360px; overflow: auto; font-size: 13px; line-height: 1.55; color: var(--dsw-alias-label-primary); }
+.dsh-pw-md-h { font-weight: 600; margin: 4px 0 2px; }
+.dsh-pw-md-p { margin: 0 0 6px; }
+.dsh-pw-md-li { margin: 0 0 2px; }
+.dsh-pw-md-pre {
+  margin: 0 0 6px; padding: 8px; overflow: auto; border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.06)); font-size: 12px;
 }
 .dsh-pw-preview-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-pw-btn {
@@ -291,12 +308,154 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 补全结果的可编辑预览条：采用前不动原草稿。 */
+    /** sessionStorage：按会话记住预览/编辑态，默认 preview。 */
+    function previewModeKey(sessionId) {
+      return `dsh-prompt-wit.previewMode.${sessionId ?? ''}`
+    }
+
+    function readPreviewMode(sessionId) {
+      try {
+        return window.sessionStorage.getItem(previewModeKey(sessionId)) === 'edit'
+          ? 'edit'
+          : 'preview'
+      } catch {
+        return 'preview'
+      }
+    }
+
+    function writePreviewMode(sessionId, mode) {
+      try {
+        window.sessionStorage.setItem(
+          previewModeKey(sessionId),
+          mode === 'edit' ? 'edit' : 'preview',
+        )
+      } catch {
+        /* 隐私模式/配额满：仅丢失偏好，不影响本次选择 */
+      }
+    }
+
+    /** 复用平台导出的 MarkdownText（自带 katex/mdast 与样式）；拿不到返回 undefined。只试一次。 */
+    let markdownTextReady = false
+    let markdownText = undefined
+    function getMarkdownText() {
+      if (!markdownTextReady) {
+        markdownTextReady = true
+        try {
+          const P = require('@deepseek-ai/dsh-client-ui-primitives')
+          markdownText = (P && P.MarkdownText) || undefined
+        } catch {
+          markdownText = undefined
+        }
+      }
+      return markdownText
+    }
+
+    /** 行内：`code` / **粗体** / [文本](url)；其余按纯文本。返回 React 节点数组。 */
+    function inlineNodes(text) {
+      const s = String(text)
+      const out = []
+      const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g
+      let last = 0
+      let n = 0
+      let m
+      while ((m = re.exec(s)) !== null) {
+        if (m.index > last) out.push(s.slice(last, m.index))
+        const tok = m[0]
+        if (tok[0] === '`') out.push(h('code', { key: `in-${n++}` }, tok.slice(1, -1)))
+        else if (tok.startsWith('**')) out.push(h('strong', { key: `in-${n++}` }, tok.slice(2, -2)))
+        else {
+          const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok)
+          out.push(
+            h(
+              'a',
+              { key: `in-${n++}`, href: link[2], target: '_blank', rel: 'noreferrer' },
+              link[1],
+            ),
+          )
+        }
+        last = m.index + tok.length
+      }
+      if (last < s.length) out.push(s.slice(last))
+      return out
+    }
+
+    /** 单行 → 块节点（标题 / 列表项 / 段落）；空行返回 null。 */
+    function lineNode(line, key) {
+      if (line.trim() === '') return null
+      const heading = /^(#{1,3})\s+(.*)$/.exec(line)
+      if (heading) return h('div', { key, className: 'dsh-pw-md-h' }, inlineNodes(heading[2]))
+      if (/^\s*[-*]\s+/.test(line)) {
+        return h(
+          'div',
+          { key, className: 'dsh-pw-md-li' },
+          '• ',
+          inlineNodes(line.replace(/^\s*[-*]\s+/, '')),
+        )
+      }
+      if (/^\s*\d+\.\s+/.test(line))
+        return h('div', { key, className: 'dsh-pw-md-li' }, inlineNodes(line))
+      return h('p', { key, className: 'dsh-pw-md-p' }, inlineNodes(line))
+    }
+
+    /** 轻量 Markdown 兜底（纯 React 元素，不用 dangerouslySetInnerHTML）。 */
+    function renderMarkdownLite(text) {
+      const parts = String(text).split(/(```[\s\S]*?```)/g)
+      const nodes = []
+      let n = 0
+      for (const part of parts) {
+        if (/^```/.test(part)) {
+          const body = part.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '')
+          nodes.push(
+            h('pre', { key: `blk-${n++}`, className: 'dsh-pw-md-pre' }, h('code', null, body)),
+          )
+        } else {
+          for (const line of part.split('\n')) {
+            const node = lineNode(line, `blk-${n++}`)
+            if (node !== null) nodes.push(node)
+          }
+        }
+      }
+      return nodes
+    }
+
+    /** 量主输入框卡片宽度与左偏，返回要加到预览卡上的内联样式；取不到返回 undefined。 */
+    function measurePreviewBox(el) {
+      if (el === null) return undefined
+      const card = document.querySelector('[data-composer-card]')
+      if (card === null) return undefined
+      const dock = el.parentElement ?? el
+      const cardRect = card.getBoundingClientRect()
+      const dockRect = dock.getBoundingClientRect()
+      return {
+        width: `${Math.round(cardRect.width)}px`,
+        marginLeft: `${Math.round(cardRect.left - dockRect.left)}px`,
+      }
+    }
+
+    /** 监听窗口 resize 与卡片尺寸变化；返回清理函数。ResizeObserver 不存在时只靠 resize。 */
+    function observePreviewBox(onChange) {
+      window.addEventListener('resize', onChange)
+      const card = document.querySelector('[data-composer-card]')
+      let observer
+      if (card !== null && typeof ResizeObserver === 'function') {
+        observer = new ResizeObserver(onChange)
+        observer.observe(card)
+      }
+      return () => {
+        window.removeEventListener('resize', onChange)
+        if (observer !== undefined) observer.disconnect()
+      }
+    }
+
+    /** 补全结果的可编辑预览条：采用前不动原草稿；宽度对齐主输入框卡片。 */
     function PreviewDock(props) {
       const { sessionId, inputActions, t } = props
       const initial = previewBus.value
       const [value, setValue] = useState(initial)
-      const [edited, setEdited] = useState(initial !== null ? initial.text : '')
+      const [text, setText] = useState(initial !== null ? initial.text : '')
+      const [mode, setMode] = useState(() => readPreviewMode(sessionId))
+      const [box, setBox] = useState(undefined)
+      const previewRef = useRef(null)
 
       // 订阅发布总线；返回的 unsubscribe 在卸载时清理，避免泄漏。
       useEffect(
@@ -304,33 +463,97 @@ window.__ModuleLoader__.load({
           previewBus.subscribe(() => {
             const next = previewBus.value
             setValue(next)
-            if (next !== null) setEdited(next.text)
+            if (next !== null) setText(next.text)
           }),
         [],
       )
 
+      // 会话切换时按该会话记住的态恢复（默认 preview）。
+      useEffect(() => {
+        setMode(readPreviewMode(sessionId))
+      }, [sessionId])
+
+      // 打开预览时测量卡片宽度，并跟随窗口 resize / 卡片尺寸变化；卸载清理监听。
+      useEffect(() => {
+        if (value === null) return undefined
+        const el = previewRef.current
+        if (el === null) return undefined
+        const update = () => setBox(measurePreviewBox(el))
+        update()
+        return observePreviewBox(update)
+      }, [value])
+
       if (value === null || value.sessionId !== sessionId) return null
 
+      const chooseMode = (next) => {
+        setMode(next)
+        writePreviewMode(sessionId, next)
+      }
       const adoptSend = () => {
         previewBus.set(null)
-        inputActions?.setDraft(edited)
+        inputActions?.setDraft(text)
         inputActions?.submit?.()
       }
       const adoptOnly = () => {
         previewBus.set(null)
-        inputActions?.setDraft(edited)
+        inputActions?.setDraft(text)
       }
       const cancel = () => previewBus.set(null)
+      const Markdown = getMarkdownText()
 
       return h(
         'div',
-        { className: 'dsh-pw-preview' },
-        h('div', { className: 'dsh-pw-preview-title' }, t('previewTitle')),
-        h('textarea', {
-          className: 'dsh-pw-preview-text',
-          value: edited,
-          onChange: (event) => setEdited(event.target.value),
-        }),
+        { className: 'dsh-pw-preview', ref: previewRef, style: box, 'data-dsh-pw-preview': '' },
+        h(
+          'div',
+          { className: 'dsh-pw-preview-head' },
+          h('div', { className: 'dsh-pw-preview-title' }, t('previewTitle')),
+          h(
+            'div',
+            { className: 'dsh-pw-preview-tabs' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-pw-tab',
+                'aria-pressed': mode === 'preview',
+                onClick: () => chooseMode('preview'),
+              },
+              t('previewTabPreview'),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dsh-pw-tab',
+                'aria-pressed': mode === 'edit',
+                onClick: () => chooseMode('edit'),
+              },
+              t('previewTabEdit'),
+            ),
+          ),
+        ),
+        mode === 'edit'
+          ? h('textarea', {
+              className: 'dsh-pw-preview-text',
+              value: text,
+              onChange: (event) => setText(event.target.value),
+            })
+          : h(
+              'div',
+              { className: 'dsh-pw-preview-md' },
+              Markdown
+                ? h(Markdown, {
+                    text,
+                    variant: 'compact',
+                    omitHtml: true,
+                    labels: {
+                      code: { copyLabel: '复制', copiedLabel: '已复制' },
+                      footnotes: '脚注',
+                    },
+                  })
+                : renderMarkdownLite(text),
+            ),
         h(
           'div',
           { className: 'dsh-pw-preview-actions' },
@@ -734,6 +957,8 @@ window.__ModuleLoader__.load({
                 cancelPreview: '取消',
                 previewToggle: '补全后显示可编辑预览条（A · 实验）',
                 previewHint: '关闭时为默认：结果直接回填输入框',
+                previewTabPreview: '预览',
+                previewTabEdit: '编辑',
               },
               en: {
                 tooltip: 'Prompt Wit · polish',
@@ -772,6 +997,8 @@ window.__ModuleLoader__.load({
                 previewToggle: 'Show an editable preview bar after completion (A · experimental)',
                 previewHint:
                   'Off is the default: the result is written straight into the composer.',
+                previewTabPreview: 'Preview',
+                previewTabEdit: 'Edit',
               },
             }),
           'prompt-wit: dictionaries',
