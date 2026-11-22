@@ -116,6 +116,96 @@ export function cleanResult(text) {
   return out
 }
 
+/**
+ * 把补全正文按 Markdown ATX 标题切成小节，供下游按结构消费（方案 B1：主机侧结构化）。
+ * 纯函数、确定性、不依赖模型：没有标题时返回空数组（消费方回退整段 text）；
+ * 首个标题前的非空内容作为 name 为 '' 的引言节；代码围栏里的 `#` 不当标题。
+ * @param {string} text 补全正文。
+ * @returns {Array<{ name: string, content: string }>}
+ */
+export function splitSections(text) {
+  const lines = String(text ?? '').split('\n')
+  const sections = []
+  let current = null
+  let fence = null
+  let hasHeading = false
+  const flush = () => {
+    if (current === null) return
+    // 只裁掉节首末的空行，保留首行缩进（缩进代码块/续行有意义）；不对内容整体 trim。
+    const raw = current.content
+    let start = 0
+    let end = raw.length
+    while (start < end && raw[start].trim() === '') start += 1
+    while (end > start && raw[end - 1].trim() === '') end -= 1
+    let content = raw.slice(start, end).join('\n')
+    // 容忍 CRLF：末行可能残留一个 \r，去掉它（内容原样保留，只规范行尾）。
+    content = content.replace(/\r$/u, '')
+    if (current.name === '' && content === '') return
+    sections.push({ name: current.name, content })
+  }
+  for (const line of lines) {
+    // CRLF：按 \n 切行后行尾可能残留 \r，识别标题/围栏时先剥掉；内容仍按原样保留。
+    const scan = line.endsWith('\r') ? line.slice(0, -1) : line
+    // 围栏按「字符 + 长度」配对：只有同字符、长度不短于开启、且其后只剩空白的行才算闭合。
+    // 否则 ``` 内的 ~~~ 或 ```not-close 会被误当闭合，把后面的标题也吞进代码块。
+    const fenceMark = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(scan)
+    if (fence === null) {
+      if (fenceMark !== null) fence = { char: fenceMark[1][0], len: fenceMark[1].length }
+    } else if (
+      fenceMark !== null &&
+      fenceMark[1][0] === fence.char &&
+      fenceMark[1].length >= fence.len &&
+      fenceMark[2].trim() === ''
+    ) {
+      fence = null
+    }
+    // ATX 标题允许内容前 1–3 个空格；名称剥掉可选的结尾 # 序列（`## Title ##` → Title）。
+    const heading = fence === null ? /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/u.exec(scan) : null
+    if (heading !== null) {
+      hasHeading = true
+      flush()
+      const name = (heading[1] ?? '').replace(/[ \t]+#+[ \t]*$/u, '').trim()
+      current = { name, content: [] }
+    } else if (current === null) {
+      if (line.trim() === '') continue
+      current = { name: '', content: [line] }
+    } else {
+      current.content.push(line)
+    }
+  }
+  // 完全没有标题时不切分：消费方回退整段 text（避免把纯文本误报成一个无名的「节」）。
+  if (!hasHeading) return []
+  flush()
+  return sections
+}
+
+/** 补全成功时宿主可确定性地补出的提示项（不靠模型自述，方案 B1）。 */
+export function buildWarnings(result) {
+  const warnings = []
+  if (result?.noChange === true) warnings.push({ code: 'no_change' })
+  if (result?.fidelity === 'corrected') warnings.push({ code: 'fidelity_corrected' })
+  return warnings
+}
+
+/**
+ * 把一次成功结果补成「可解析、可扩展」的 JSON：新增 sections / warnings / fidelityDetail。
+ * 纯加法——保留原字段（含原字符串 fidelity），失败结果不扩展。模型输出仍是纯文本。
+ * @param {object} result polish 结果对象。
+ * @returns {object} 要合并进响应的额外字段（失败时为空对象）。
+ */
+export function buildResultExtras(result) {
+  if (result === null || typeof result !== 'object' || result.ok !== true) return {}
+  const text = typeof result.text === 'string' ? result.text : ''
+  const rawStatus = typeof result.fidelity === 'string' ? result.fidelity : null
+  const status =
+    rawStatus === 'ok' || rawStatus === 'skipped' || rawStatus === 'corrected' ? rawStatus : null
+  return {
+    sections: splitSections(text),
+    warnings: buildWarnings(result),
+    fidelityDetail: { status, skipped: status === 'skipped', corrected: status === 'corrected' },
+  }
+}
+
 /** 读一个受字节上限约束的 JSON 请求体；读不到或超限返回 undefined。 */
 async function readJsonBody(req) {
   const chunks = []
@@ -694,6 +784,7 @@ async function polish(ctx, request, signal, options) {
   const displayModel = header?.config?.model
   const decorate = (res, mode) => ({
     ...res,
+    ...buildResultExtras(res),
     style: styleId,
     mode,
     provider: res.provider ?? displayProvider,
