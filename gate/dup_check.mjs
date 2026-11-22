@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { heading, readBaseline, ROOT } from './lib.mjs'
+import { assertNativePlatform } from './preflight.mjs'
 
 const BASELINE_FILE = join(ROOT, 'gate', 'dup_baseline.json')
 const SCAN_PATHS = [
@@ -23,6 +24,9 @@ const SCAN_PATHS = [
 const MIN_TOKENS = '50'
 
 const baseline = readBaseline(BASELINE_FILE)
+
+// 先自检平台原生包：跨 OS 污染（如 Windows 上装了 jscpd-linux-*）时给出可操作提示，而不是迷之 parse 失败。
+assertNativePlatform()
 
 let output = ''
 try {

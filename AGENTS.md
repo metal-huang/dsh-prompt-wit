@@ -67,6 +67,12 @@ npm run release      # 构建 + 复制到 .release/（桌面 profile 用的快�
 - 警告数、重复块数**不得超过基线**
 - 新增文件**零警告**，格式必须 Prettier-clean
 
+## 跨系统（Windows/WSL）纪律
+
+- **不要在 WSL 里对 `/mnt/c`、`/mnt/d` 下的 Windows 仓库跑 `npm`/`pnpm` 安装**：`node_modules` 是同一块盘、被两个系统共用，而 npm 会按"当前运行平台"替换 `optionalDependencies` 里的原生包（如 `jscpd-windows-*` ↔ `jscpd-linux-*`），谁最后装谁覆盖，导致另一个系统上跑门禁/工具时报"无法解析输出"之类的迷之错误。
+- 要在 Linux 上测同一项目：在 **Linux 文件系统里的独立副本**（`/tmp`、`~`）里安装，或直接用容器/CI；源码用 git 同步，**不共享 `node_modules`**。
+- 出现"平台原生包不匹配/缺失"时：在**当前系统**跑 `npm ci` 重装即可（不改 `package.json` / `package-lock`）。`gate/preflight.mjs` 会在 `dup_check` 前自检并给出提示。
+
 ## 提交信息
 
 Conventional Commits，由 `gate/commit_msg.mjs` 校验：
