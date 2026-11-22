@@ -1,4 +1,4 @@
-// stdio 行为腿 spec：发一轮 prompt，断言「事件流有 turn/end」+「磁盘会话日志（zstd 解压）有 turn/end / assistant」。
+// stdio 行为通道 spec：发一轮 prompt，断言「事件流有 turn/end」+「磁盘会话日志（zstd 解压）有 turn/end / assistant」。
 export default async function ({ h, expect }) {
   const r = await h.prompt('你好')
   expect(r.turnEnd, '事件流应出现 turn/end')

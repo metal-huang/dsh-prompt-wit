@@ -1,4 +1,4 @@
-// headless HTTP 行为腿：不用浏览器，直接打插件 host 路由；模型指向自带 mock server。
+// headless HTTP 行为通道：不用浏览器，直接打插件 host 路由；模型指向自带 mock server。
 export default {
   lane: 'http',
   plugin: 'packages/dsh-prompt-wit',
