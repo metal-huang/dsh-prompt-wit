@@ -18,7 +18,8 @@
     "build": "node gate/build_plugin.mjs",
     "release": "node scripts/release.mjs",
     "check:full": "npm run check && npm run build",
-    "ratchet:tighten": "node gate/ratchet_tighten.mjs"
+    "ratchet:tighten": "node gate/ratchet_tighten.mjs",
+    "e2e": "dsh-plugin-e2e run"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -27,6 +28,7 @@
     "globals": "^15.0.0",
     "husky": "^9.1.0",
     "jscpd": "^5.0.0",
-    "prettier": "^3.3.0"
+    "prettier": "^3.3.0",
+    "dsh-plugin-e2e": "^0.1.0"
   }
 }
