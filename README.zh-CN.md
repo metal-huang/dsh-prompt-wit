@@ -1,9 +1,12 @@
 # dsh-prompt-wit / 妙思
 
-[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
+[![npm](https://img.shields.io/npm/v/@metal-huang/dsh-prompt-wit)](https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit)
+[![license](https://img.shields.io/npm/l/@metal-huang/dsh-prompt-wit)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
 [English](README.md) · 中文说明
+
+![妙思 Prompt Wit：结合上下文补全草稿并展示可编辑预览条](packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
 
 **是「补全」，不是「改写」。** DeepSeek Harness 输入框里的一个按钮，把随手写的
 草稿**补成本会话的下一句指令**——接收方 AI 已有整段上下文，所以只补缺口、不复述
@@ -36,14 +39,23 @@
 ## 安装
 
 ```bash
-git clone <repository-url>
+dsh plugin add @metal-huang/dsh-prompt-wit
+```
+
+装完重启应用（或在网页里刷新）。按钮出现在输入框右侧、发送键之前。
+
+<details>
+<summary>从本地检出安装</summary>
+
+```bash
+git clone https://github.com/metal-huang/dsh-prompt-wit.git
 cd dsh-prompt-wit
 npm install          # 仓库工具链 + workspace，并装好 husky 钩子
 npm run build        # 生成 packages/dsh-prompt-wit/client.js
 dsh plugin add "$PWD/packages/dsh-prompt-wit"
 ```
 
-装完重启应用（或在网页里刷新）。按钮出现在输入框右侧、发送键之前。
+</details>
 
 ## 开发
 

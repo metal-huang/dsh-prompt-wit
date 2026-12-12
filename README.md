@@ -1,9 +1,12 @@
 # dsh-prompt-wit / 妙思
 
-[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
+[![npm](https://img.shields.io/npm/v/@metal-huang/dsh-prompt-wit)](https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit)
+[![license](https://img.shields.io/npm/l/@metal-huang/dsh-prompt-wit)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
 English · [中文说明](README.zh-CN.md)
+
+![Prompt Wit completing a terse draft in place with an editable preview bar](packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
 
 **Completion, not rewriting.** A single button in the DeepSeek Harness composer
 completes a terse draft into **the next instruction you send to the AI in this
@@ -48,15 +51,24 @@ read-only downgrade that has not landed.
 ## Install
 
 ```bash
-git clone <repository-url>
+dsh plugin add @metal-huang/dsh-prompt-wit
+```
+
+Restart the app (or reload the web page). The button appears at the right of the
+composer, before the send button.
+
+<details>
+<summary>Installing from a local checkout</summary>
+
+```bash
+git clone https://github.com/metal-huang/dsh-prompt-wit.git
 cd dsh-prompt-wit
 npm install          # repo tooling + workspace, installs husky hooks
 npm run build        # produces packages/dsh-prompt-wit/client.js
 dsh plugin add "$PWD/packages/dsh-prompt-wit"
 ```
 
-Restart the app (or reload the web page). The button appears at the right of the
-composer, before the send button.
+</details>
 
 ## Development
 
