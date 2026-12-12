@@ -33,7 +33,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version
-      description: From package.json, the release page, or `npm ls @local/dsh-prompt-wit`.
+      description: From package.json, the release page, or `npm ls @metal-huang/dsh-prompt-wit`.
       placeholder: 0.4.3
     validations:
       required: true

@@ -1,9 +1,25 @@
 {
-  "name": "@local/dsh-prompt-wit",
+  "name": "@metal-huang/dsh-prompt-wit",
   "version": "0.4.3",
-  "private": true,
   "type": "module",
+  "license": "MIT",
   "description": "妙思 Prompt Wit — context-aware prompt polish for the DeepSeek Harness composer that reuses the session's cache-warm prefix without dirtying the main session.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "prompt",
+    "prompt-polish",
+    "prompt-completion"
+  ],
+  "homepage": "https://github.com/metal-huang/dsh-prompt-wit#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/metal-huang/dsh-prompt-wit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/metal-huang/dsh-prompt-wit/issues"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -21,7 +37,12 @@
     "src/prompts/understanding.js"
   ],
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "prepare": "node build.mjs"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },

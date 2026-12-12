@@ -14,7 +14,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@local/dsh-prompt-wit',
+  id: '@metal-huang/dsh-prompt-wit',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1160,7 +1160,7 @@ window.__ModuleLoader__.load({
       return h(
         React.Fragment,
         null,
-        h('style', { 'data-plugin': '@local/dsh-prompt-wit' }, CSS),
+        h('style', { 'data-plugin': '@metal-huang/dsh-prompt-wit' }, CSS),
         h(
           'span',
           {

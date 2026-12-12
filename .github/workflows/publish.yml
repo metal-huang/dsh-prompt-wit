@@ -7,8 +7,8 @@ name: publish
 # npm publishing uses Trusted Publishing: GitHub's OIDC token proves the
 # workflow's identity to npm, so no NPM_TOKEN secret exists to leak or expire.
 # Configure it once at
-#   https://www.npmjs.com/package/@local/dsh-prompt-wit/access
-# with repository `local/dsh-prompt-wit` and workflow `publish.yml`.
+#   https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit/access
+# with repository `metal-huang/dsh-prompt-wit` and workflow `publish.yml`.
 on:
   push:
     branches: [main]
@@ -105,7 +105,7 @@ jobs:
               create_tag=true
             fi
             set +e
-            npm_lookup=$(npm view "@local/dsh-prompt-wit@$version" version 2>&1)
+            npm_lookup=$(npm view "@metal-huang/dsh-prompt-wit@$version" version 2>&1)
             npm_status=$?
             set -e
             if [ "$npm_status" -eq 0 ]; then
