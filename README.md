@@ -51,7 +51,11 @@ read-only downgrade that has not landed.
 ## Install
 
 ```bash
-dsh plugin add @metal-huang/dsh-prompt-wit
+# Web profile
+dsh plugin --profile web add @metal-huang/dsh-prompt-wit
+
+# Desktop profile
+dsh plugin --profile desktop add @metal-huang/dsh-prompt-wit
 ```
 
 Restart the app (or reload the web page). The button appears at the right of the
@@ -65,7 +69,7 @@ git clone https://github.com/metal-huang/dsh-prompt-wit.git
 cd dsh-prompt-wit
 npm install          # repo tooling + workspace, installs husky hooks
 npm run build        # produces packages/dsh-prompt-wit/client.js
-dsh plugin add "$PWD/packages/dsh-prompt-wit"
+dsh plugin --profile web add "$PWD/packages/dsh-prompt-wit"
 ```
 
 </details>

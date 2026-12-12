@@ -5,10 +5,18 @@ name: publish
 # available for recovery. The tag must match the plugin package version.
 #
 # npm publishing uses Trusted Publishing: GitHub's OIDC token proves the
-# workflow's identity to npm, so no NPM_TOKEN secret exists to leak or expire.
-# Configure it once at
-#   https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit/access
-# with repository `metal-huang/dsh-prompt-wit` and workflow `publish.yml`.
+# workflow's identity to npm, so no permanent NPM_TOKEN secret is needed.
+#
+# First-time bootstrap for a brand-new package (when npm returns 404):
+#   npm only allows binding a Trusted Publisher after the package exists on npm.
+#   Either:
+#     (a) add a temporary granular `NPM_TOKEN` repository secret for the first
+#         release (used below only when non-empty), then bind Trusted Publishing
+#         at https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit/access
+#         (repository `metal-huang/dsh-prompt-wit`, workflow `publish.yml`) and
+#         delete the secret; or
+#     (b) publish the initial version once locally (`npm publish --access public`),
+#         then bind Trusted Publishing before pushing the version commit.
 on:
   push:
     branches: [main]
@@ -171,9 +179,29 @@ jobs:
         if: steps.version.outputs.release == 'true'
         run: npm run check
 
-      # Create the tag only after the release commit passes its gate. Tags made
-      # with GITHUB_TOKEN do not start another workflow, so this job publishes
-      # directly instead of relying on a recursive tag-triggered run.
+      # Publish to npm BEFORE pushing the Git tag so a failed publish (such as
+      # missing first-time Trusted Publishing setup or a registry outage) never
+      # leaves a dangling tag behind. Retrying after a partial release skips
+      # npm when `already == true` and finishes the missing tag/Release.
+      - name: Publish to npm
+        if: steps.version.outputs.release == 'true' && steps.version.outputs.already == 'false'
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        working-directory: packages/dsh-prompt-wit
+        run: |
+          set -euo pipefail
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            cfg=$(mktemp)
+            trap 'rm -f "$cfg"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$cfg"
+            NPM_CONFIG_USERCONFIG="$cfg" npm publish --provenance --access public
+          else
+            npm publish --provenance
+          fi
+
+      # Create the tag only after npm publish succeeds (or was already published).
+      # Tags made with GITHUB_TOKEN do not start another workflow, so this job
+      # creates the GitHub Release directly.
       - name: Tag the version commit
         if: steps.version.outputs.create_tag == 'true'
         env:
@@ -183,13 +211,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag --annotate "$TAG" --message "$TAG" HEAD
           git push origin "refs/tags/$TAG"
-
-      # Retrying after a partial release must not fail on an existing npm
-      # version; the Release step below can still finish the missing half.
-      - name: Publish to npm
-        if: steps.version.outputs.release == 'true' && steps.version.outputs.already == 'false'
-        run: npm publish --provenance
-        working-directory: packages/dsh-prompt-wit
 
       - name: Create the GitHub release
         if: steps.version.outputs.release == 'true'

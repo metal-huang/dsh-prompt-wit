@@ -27,6 +27,8 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "README.md",
+    "LICENSE",
     "index.js",
     "client.js",
     "cordis.patch.yml",

@@ -39,7 +39,11 @@
 ## 安装
 
 ```bash
-dsh plugin add @metal-huang/dsh-prompt-wit
+# Web profile
+dsh plugin --profile web add @metal-huang/dsh-prompt-wit
+
+# 桌面版 profile
+dsh plugin --profile desktop add @metal-huang/dsh-prompt-wit
 ```
 
 装完重启应用（或在网页里刷新）。按钮出现在输入框右侧、发送键之前。
@@ -52,7 +56,7 @@ git clone https://github.com/metal-huang/dsh-prompt-wit.git
 cd dsh-prompt-wit
 npm install          # 仓库工具链 + workspace，并装好 husky 钩子
 npm run build        # 生成 packages/dsh-prompt-wit/client.js
-dsh plugin add "$PWD/packages/dsh-prompt-wit"
+dsh plugin --profile web add "$PWD/packages/dsh-prompt-wit"
 ```
 
 </details>
