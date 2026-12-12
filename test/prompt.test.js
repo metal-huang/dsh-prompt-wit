@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import {
+  apply,
   buildInstruction,
   buildResultExtras,
   fidelityCheck,
+  inject,
   looksClearEnough,
   splitSections,
   stripToolCalls,
@@ -145,4 +149,81 @@ test('splitSections recognizes CRLF headings and keeps CRLF content', () => {
     ['', 'H'],
   )
   assert.equal(sections[1].content, 'line1\r\nline2')
+})
+
+function makeMockReq(method, url, body) {
+  const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
+  const req = Readable.from(chunks)
+  req.method = method
+  req.url = url
+  return req
+}
+
+function makeMockRes() {
+  const res = new EventEmitter()
+  res.destroyed = false
+  res.writableEnded = false
+  res.status = null
+  res.body = null
+  res.writeHead = (status) => {
+    res.status = status
+  }
+  res.end = (chunk) => {
+    res.writableEnded = true
+    res.body = JSON.parse(String(chunk))
+  }
+  return res
+}
+
+function mountHandler(connection) {
+  let handler
+  const ctx = {
+    connection,
+    webServer: {
+      register(route) {
+        handler = route.handler
+        return () => {}
+      },
+    },
+    llm: {},
+    effect(fn) {
+      fn()
+    },
+  }
+  apply(ctx, {})
+  return handler
+}
+
+test('inject requires connection service alongside webServer and llm', () => {
+  assert.ok(inject.includes('connection'))
+  assert.ok(inject.includes('webServer'))
+  assert.ok(inject.includes('llm'))
+})
+
+test('polish route enforces connection.requestRejection (401/403 and fail-closed)', async () => {
+  const unauthHandler = mountHandler({ requestRejection: () => 401 })
+  const r401 = makeMockRes()
+  await unauthHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r401)
+  assert.equal(r401.status, 401)
+  assert.equal(r401.body.ok, false)
+  assert.equal(r401.body.code, 'unauthorized')
+
+  const forbiddenHandler = mountHandler({ requestRejection: () => 403 })
+  const r403 = makeMockRes()
+  await forbiddenHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r403)
+  assert.equal(r403.status, 403)
+  assert.equal(r403.body.code, 'forbidden')
+
+  const failClosedHandler = mountHandler(undefined)
+  const rClosed = makeMockRes()
+  await failClosedHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), rClosed)
+  assert.equal(rClosed.status, 403)
+  assert.equal(rClosed.body.code, 'forbidden')
+
+  // Authorized request passes auth fence and reaches normal JSON validation (empty draft -> 200 empty_input).
+  const okHandler = mountHandler({ requestRejection: () => undefined })
+  const rOk = makeMockRes()
+  await okHandler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk)
+  assert.equal(rOk.status, 200)
+  assert.equal(rOk.body.code, 'empty_input')
 })

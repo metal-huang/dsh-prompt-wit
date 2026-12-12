@@ -21,7 +21,7 @@
  * workspace 而非运行安装的，所以这里只用 `llm` / `webServer` 服务文档化的普通
  * 结构来拼请求与消费流。
  *
- * @module @local/dsh-prompt-wit
+ * @module @metal-huang/dsh-prompt-wit
  */
 
 import { FALLBACK_SYSTEM_PROMPT, pickStyle } from './src/prompts/system.js'
@@ -30,8 +30,8 @@ import { buildUnderstandingInstruction } from './src/prompts/understanding.js'
 
 export { pickStyle, buildInstruction, buildUnderstandingInstruction }
 
-/** 硬依赖服务：`llm`（发请求）与 `webServer`（回环路由）。 */
-export const inject = ['webServer', 'llm']
+/** 硬依赖服务：`webServer`（回环路由）、`connection`（同源/会话鉴权）与 `llm`（发请求）。 */
+export const inject = ['webServer', 'connection', 'llm']
 
 /** 本插件独占的路由前缀。 */
 const ROUTE_PREFIX = '/dsh-prompt-wit'
@@ -880,6 +880,19 @@ export function apply(ctx, config) {
         kind: 'prefix',
         path: ROUTE_PREFIX,
         handler: async (req, res) => {
+          // 同源/Host 围栏与会话鉴权统一委托给宿主 connection 服务；缺失时按 403 拒绝（fail-closed）。
+          const rejection =
+            typeof ctx.connection?.requestRejection === 'function'
+              ? ctx.connection.requestRejection(req)
+              : 403
+          if (rejection !== undefined) {
+            sendJson(res, rejection, {
+              ok: false,
+              code: rejection === 401 ? 'unauthorized' : 'forbidden',
+              error: rejection === 401 ? '未认证的请求' : '拒绝跨源或不可信 Host 请求',
+            })
+            return
+          }
           const pathname = (req.url ?? '/').split('?')[0]
           if (pathname !== `${ROUTE_PREFIX}/polish`) {
             sendJson(res, 404, { ok: false, code: 'not_found', error: '未知的 prompt-wit 路由' })
