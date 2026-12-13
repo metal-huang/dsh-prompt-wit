@@ -175,13 +175,13 @@ function makeMockRes() {
   return res
 }
 
-function mountHandler(connection) {
-  let handler
+function mountRoute(connection) {
+  let registered
   const ctx = {
     connection,
     webServer: {
       register(route) {
-        handler = route.handler
+        registered = route
         return () => {}
       },
     },
@@ -191,7 +191,7 @@ function mountHandler(connection) {
     },
   }
   apply(ctx, {})
-  return handler
+  return registered
 }
 
 test('inject requires connection service alongside webServer and llm', () => {
@@ -200,30 +200,52 @@ test('inject requires connection service alongside webServer and llm', () => {
   assert.ok(inject.includes('llm'))
 })
 
-test('polish route enforces connection.requestRejection (401/403 and fail-closed)', async () => {
-  const unauthHandler = mountHandler({ requestRejection: () => 401 })
+test('polish route enforces auth across DSH 0.2.2 (requestRejection) and 0.2.3+ (admitted peer)', async () => {
+  const route = mountRoute({ requestRejection: () => 401 })
+  assert.equal(route.auth, 'required')
+
   const r401 = makeMockRes()
-  await unauthHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r401)
+  await route.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r401)
   assert.equal(r401.status, 401)
   assert.equal(r401.body.ok, false)
   assert.equal(r401.body.code, 'unauthorized')
 
-  const forbiddenHandler = mountHandler({ requestRejection: () => 403 })
+  const forbiddenRoute = mountRoute({ requestRejection: () => 403 })
   const r403 = makeMockRes()
-  await forbiddenHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r403)
+  await forbiddenRoute.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r403)
   assert.equal(r403.status, 403)
   assert.equal(r403.body.code, 'forbidden')
 
-  const failClosedHandler = mountHandler(undefined)
+  // Neither admitted peer nor requestRejection -> fail-closed 403.
+  const failClosedRoute = mountRoute({})
   const rClosed = makeMockRes()
-  await failClosedHandler(makeMockReq('POST', '/dsh-prompt-wit/polish'), rClosed)
+  await failClosedRoute.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), rClosed)
   assert.equal(rClosed.status, 403)
   assert.equal(rClosed.body.code, 'forbidden')
 
-  // Authorized request passes auth fence and reaches normal JSON validation (empty draft -> 200 empty_input).
-  const okHandler = mountHandler({ requestRejection: () => undefined })
-  const rOk = makeMockRes()
-  await okHandler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk)
-  assert.equal(rOk.status, 200)
-  assert.equal(rOk.body.code, 'empty_input')
+  // DSH 0.2.2-rc.x: requestRejection returns undefined -> passes auth fence.
+  const ok022 = mountRoute({ requestRejection: () => undefined })
+  const rOk022 = makeMockRes()
+  await ok022.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk022)
+  assert.equal(rOk022.status, 200)
+  assert.equal(rOk022.body.code, 'empty_input')
+
+  // DSH 0.2.3+: connection.requestRejection removed; WebServer passes admitted peer as 3rd arg.
+  const ok023 = mountRoute({})
+  const rOk023 = makeMockRes()
+  await ok023.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk023, {
+    id: 'peer-1',
+    signal: { aborted: false },
+  })
+  assert.equal(rOk023.status, 200)
+  assert.equal(rOk023.body.code, 'empty_input')
+
+  // DSH 0.2.3+: aborted peer is rejected with 401.
+  const rAborted = makeMockRes()
+  await ok023.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rAborted, {
+    id: 'peer-1',
+    signal: { aborted: true },
+  })
+  assert.equal(rAborted.status, 401)
+  assert.equal(rAborted.body.code, 'unauthorized')
 })

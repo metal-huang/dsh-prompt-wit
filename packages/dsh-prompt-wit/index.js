@@ -879,12 +879,22 @@ export function apply(ctx, config) {
       ctx.webServer.register({
         kind: 'prefix',
         path: ROUTE_PREFIX,
-        handler: async (req, res) => {
-          // 同源/Host 围栏与会话鉴权统一委托给宿主 connection 服务；缺失时按 403 拒绝（fail-closed）。
-          const rejection =
-            typeof ctx.connection?.requestRejection === 'function'
-              ? ctx.connection.requestRejection(req)
-              : 403
+        // DSH 0.2.3+ 由 WebServer 在进 handler 前强制鉴权，并把已准入的 Peer 作为第 3 参数传入；
+        // DSH 0.2.2-rc.x 会忽略多余字段，由下方 connection.requestRejection(req) 兜底。
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          // 跨版本鉴权（fail-closed）：
+          // 1) DSH 0.2.3+：WebServer 已完成鉴权并传入 peer，仅复核 peer 未中止；
+          // 2) DSH 0.2.2-rc.x：未传 peer，委托宿主 connection.requestRejection(req)；
+          // 3) 两者均不可用时按 403 拒绝，不放行未鉴权请求。
+          let rejection
+          if (peer !== undefined) {
+            if (peer?.signal?.aborted) rejection = 401
+          } else if (typeof ctx.connection?.requestRejection === 'function') {
+            rejection = ctx.connection.requestRejection(req)
+          } else {
+            rejection = 403
+          }
           if (rejection !== undefined) {
             sendJson(res, rejection, {
               ok: false,
