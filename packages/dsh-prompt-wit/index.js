@@ -30,17 +30,17 @@ import { buildUnderstandingInstruction } from './src/prompts/understanding.js'
 
 export { pickStyle, buildInstruction, buildUnderstandingInstruction }
 
-/** 硬依赖服务：`webServer`（回环路由）、`connection`（同源/会话鉴权）与 `llm`（发请求）。 */
-export const inject = ['webServer', 'connection', 'llm']
+/** 硬依赖服务：`connection`（跨端鉴权 `/api` 路由，Web/桌面通用）与 `llm`（发请求）。 */
+export const inject = ['connection', 'llm']
 
-/** 本插件独占的路由前缀。 */
-const ROUTE_PREFIX = '/dsh-prompt-wit'
+/** 本插件独占的 Connection Fetch 路由（自动受宿主 Host/Origin 围栏与会话鉴权保护）。 */
+const ROUTE_PATH = '/api/dsh-prompt-wit/polish'
 
 /** 一次请求体的上限（一份草稿，不是整篇文档）。 */
 const MAX_BODY_BYTES = 256 * 1024
 
-/** 一次旁路调用的兜底截止时间。 */
-const DEFAULT_TIMEOUT_MS = 60_000
+/** 一次旁路调用（含两步理解+补全+可选保真重试）的兜底截止时间。 */
+const DEFAULT_TIMEOUT_MS = 120_000
 
 /** 一条只用于本次请求的 user 消息（llm 服务的普通消息结构）。 */
 function instructionMessage(draft, styleId, mode, understanding) {
@@ -106,11 +106,28 @@ export function fidelityCheck(input, output) {
   return { ok: missing.length === 0, missing }
 }
 
-/** 去掉模型可能仍加的包裹：一层代码围栏；只剥「成对」的首尾引号（不误伤合法的单个引号）。 */
+/** 判断整段文本是否仅被单一最外层代码围栏包裹；若中间已闭合（多代码块）则不剥离。 */
+function stripSingleOuterFence(out) {
+  const lines = out.split('\n')
+  if (lines.length < 3) return out
+  const open = /^(`{3,}|~{3,})[^\n]*$/u.exec(lines[0].replace(/\r$/u, ''))
+  if (open === null) return out
+  const char = open[1][0]
+  const len = open[1].length
+  const isClose = (line) => {
+    const m = /^(`{3,}|~{3,})[ \t]*$/u.exec(line.replace(/\r$/u, ''))
+    return m !== null && m[1][0] === char && m[1].length >= len
+  }
+  if (!isClose(lines[lines.length - 1])) return out
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    if (isClose(lines[i])) return out
+  }
+  return lines.slice(1, -1).join('\n').trim()
+}
+
+/** 去掉模型可能仍加的包裹：单一最外层代码围栏；只剥「成对」的首尾引号（不误伤合法的单个引号）。 */
 export function cleanResult(text) {
-  let out = text.trim()
-  const fenced = /^```[^\n]*\n([\s\S]*?)\n```$/u.exec(out)
-  if (fenced !== null) out = fenced[1].trim()
+  let out = stripSingleOuterFence(String(text).trim())
   const closing = { '"': '"', "'": "'", '“': '”', '‘': '’' }
   if (out.length >= 2 && closing[out[0]] === out[out.length - 1]) out = out.slice(1, -1).trim()
   return out
@@ -206,18 +223,18 @@ export function buildResultExtras(result) {
   }
 }
 
-/** 读一个受字节上限约束的 JSON 请求体；读不到或超限返回 undefined。 */
-async function readJsonBody(req) {
-  const chunks = []
-  let size = 0
-  for await (const chunk of req) {
-    size += chunk.length
-    if (size <= MAX_BODY_BYTES) chunks.push(chunk)
-  }
-  if (size > MAX_BODY_BYTES) return undefined
-  if (chunks.length === 0) return {}
+/** 从 WHATWG Request 读受字节上限约束的 JSON 请求体；超限或非法返回 undefined。 */
+async function readJsonRequest(request) {
+  let raw
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    raw = await request.text()
+  } catch {
+    return undefined
+  }
+  if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) return undefined
+  if (raw.trim() === '') return {}
+  try {
+    const value = JSON.parse(raw)
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value : undefined
   } catch {
     return undefined
@@ -404,8 +421,10 @@ async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, o
       signal,
     }
     const u = await callModel(ctx, req1, signal)
+    if (signal.aborted) return u
     if (u.ok) understanding = u.text
   } catch {
+    if (signal.aborted) return { ok: false, code: 'aborted', error: '已取消或超时' }
     /* 理解步失败不影响主流程，第 2 步仍可仅凭草稿补全 */
   }
 
@@ -828,16 +847,15 @@ async function polish(ctx, request, signal, options) {
   return decorate(result, built.mode)
 }
 
-/** 写一个 JSON 响应。 */
-function sendJson(res, status, value) {
-  if (res.destroyed || res.writableEnded) return
-  const body = JSON.stringify(value)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(body),
-    'cache-control': 'no-store',
+/** 构造一个不缓存的 JSON WHATWG Response。 */
+function jsonResponse(status, value) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
   })
-  res.end(body)
 }
 
 /** 归一化插件配置。 */
@@ -855,8 +873,30 @@ function normalizeConfig(config) {
   }
 }
 
+/** 执行一次已校验通过的 polish 请求，统一管并发锁、超时与异常包装。 */
+async function executePolishFetch({ ctx, body, requestSignal, options, inflight }) {
+  const sid = typeof body.sessionId === 'string' ? body.sessionId : ''
+  if (sid !== '' && inflight.has(sid)) {
+    return jsonResponse(429, { ok: false, code: 'busy', error: '该会话已有一个补全在途，请稍候' })
+  }
+  if (sid !== '') inflight.add(sid)
+  const timeout = AbortSignal.timeout(options.timeoutMs)
+  const signal = requestSignal !== undefined ? AbortSignal.any([requestSignal, timeout]) : timeout
+  try {
+    return jsonResponse(200, await polish(ctx, body, signal, options))
+  } catch (error) {
+    return jsonResponse(500, {
+      ok: false,
+      code: 'internal',
+      error: error instanceof Error ? error.message : String(error),
+    })
+  } finally {
+    if (sid !== '') inflight.delete(sid)
+  }
+}
+
 /**
- * Host 半边。
+ * Host 半边：通过 `ctx.connection.fetch.register` 注册跨端鉴权路由（Web / Electron 桌面端通用）。
  * @param {object} ctx - 插件上下文。
  * @param {object} [config] - 行配置（见 docs/design/20261119_DESIGN_技术方案.md §9）。
  */
@@ -876,79 +916,33 @@ export function apply(ctx, config) {
 
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: 'prefix',
-        path: ROUTE_PREFIX,
-        // DSH 0.2.3+ 由 WebServer 在进 handler 前强制鉴权，并把已准入的 Peer 作为第 3 参数传入；
-        // DSH 0.2.2-rc.x 会忽略多余字段，由下方 connection.requestRejection(req) 兜底。
-        auth: 'required',
-        handler: async (req, res, peer) => {
-          // 跨版本鉴权（fail-closed）：
-          // 1) DSH 0.2.3+：WebServer 已完成鉴权并传入 peer，仅复核 peer 未中止；
-          // 2) DSH 0.2.2-rc.x：未传 peer，委托宿主 connection.requestRejection(req)；
-          // 3) 两者均不可用时按 403 拒绝，不放行未鉴权请求。
-          let rejection
-          if (peer !== undefined) {
-            if (peer?.signal?.aborted) rejection = 401
-          } else if (typeof ctx.connection?.requestRejection === 'function') {
-            rejection = ctx.connection.requestRejection(req)
-          } else {
-            rejection = 403
-          }
-          if (rejection !== undefined) {
-            sendJson(res, rejection, {
-              ok: false,
-              code: rejection === 401 ? 'unauthorized' : 'forbidden',
-              error: rejection === 401 ? '未认证的请求' : '拒绝跨源或不可信 Host 请求',
-            })
-            return
-          }
-          const pathname = (req.url ?? '/').split('?')[0]
-          if (pathname !== `${ROUTE_PREFIX}/polish`) {
-            sendJson(res, 404, { ok: false, code: 'not_found', error: '未知的 prompt-wit 路由' })
-            return
-          }
-          if (req.method !== 'POST') {
-            sendJson(res, 405, { ok: false, code: 'method_not_allowed', error: '请用 POST' })
-            return
-          }
+      ctx.connection.fetch.register({
+        path: ROUTE_PATH,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
           if (!allowCall()) {
-            sendJson(res, 429, { ok: false, code: 'rate_limited', error: '调用太频繁，请稍后再试' })
-            return
+            return jsonResponse(429, {
+              ok: false,
+              code: 'rate_limited',
+              error: '调用太频繁，请稍后再试',
+            })
           }
-          const body = await readJsonBody(req).catch(() => undefined)
+          const body = await readJsonRequest(request)
           if (body === undefined) {
-            sendJson(res, 400, {
+            return jsonResponse(400, {
               ok: false,
               code: 'invalid_request',
               error: '需要 256 KiB 以内的 JSON 请求体',
             })
-            return
           }
-          const sid = typeof body.sessionId === 'string' ? body.sessionId : ''
-          if (sid !== '' && inflight.has(sid)) {
-            sendJson(res, 429, { ok: false, code: 'busy', error: '该会话已有一个补全在途，请稍候' })
-            return
-          }
-          if (sid !== '') inflight.add(sid)
-          const controller = new AbortController()
-          const cancel = () => controller.abort()
-          const timeout = setTimeout(cancel, options.timeoutMs)
-          timeout.unref?.()
-          res.once('close', cancel)
-          try {
-            sendJson(res, 200, await polish(ctx, body, controller.signal, options))
-          } catch (error) {
-            sendJson(res, 500, {
-              ok: false,
-              code: 'internal',
-              error: error instanceof Error ? error.message : String(error),
-            })
-          } finally {
-            if (sid !== '') inflight.delete(sid)
-            clearTimeout(timeout)
-            res.removeListener('close', cancel)
-          }
+          return executePolishFetch({
+            ctx,
+            body,
+            requestSignal: request.signal,
+            options,
+            inflight,
+          })
         },
       }),
     'prompt-wit: polish route',

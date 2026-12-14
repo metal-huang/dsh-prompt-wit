@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useRef, useState } = React
 
     const NS = 'promptWit'
-    const ROUTE = '/dsh-prompt-wit/polish'
+    const ROUTE = '/api/dsh-prompt-wit/polish'
     /** 所选风格跨刷新保留。 */
     const STYLE_KEY = 'dsh-prompt-wit.style'
     /** 菜单顺序；第一项为默认。 */
@@ -175,16 +175,28 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** 真正发请求并解析 JSON；sessionId 为空则不带（与旧行为一致）。 */
+    /** 真正发请求并解析 JSON；优先走 DSH 跨端连接层（Web / Electron 桌面端通用）。 */
     async function postPolish({ sessionId, text, style, mode, signal }) {
       const body = { text, style, mode }
       if (typeof sessionId === 'string' && sessionId !== '') body.sessionId = sessionId
-      const response = await fetch(ROUTE, {
+      const init = {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
         signal,
-      })
+      }
+      const transport = globalThis.__DSH_TRANSPORT__
+      let response
+      if (typeof transport?.fetch === 'function') {
+        response = await transport.fetch(ROUTE, init)
+      } else if (typeof transport?.streamBaseUrl === 'string' && transport.streamBaseUrl !== '') {
+        response = await fetch(new URL(ROUTE.slice(1), transport.streamBaseUrl).href, {
+          ...init,
+          credentials: 'include',
+        })
+      } else {
+        response = await fetch(ROUTE, init)
+      }
       const payload = await response.json().catch(() => undefined)
       return { response, payload }
     }
@@ -263,11 +275,17 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function polishErrorMessage(payload, t) {
+      return (typeof payload?.error === 'string' && payload.error) || t('failed')
+    }
+
     /** 完成一次成功/失败：会话正开着就贴回草稿，否则留在 store 等用户回来。 */
     function settlePolish({ sessionId, text, style, mode, startedAt, response, payload, t }) {
-      // 草稿已足够清晰、模型原样返回：不换成改写/回退态，也不留标记。
+      const mount = LIVE_MOUNTS.get(storeKey(sessionId))
+      // 草稿已足够清晰、模型原样返回：不换成改写/回退态，给出短暂轻提示避免静默无反馈。
       if (payload?.ok === true && payload.noChange === true) {
         polishStore.consume(sessionId)
+        mount?.showNoChange?.()
         return
       }
       if (!isPolishSuccess(response, payload)) {
@@ -275,14 +293,13 @@ window.__ModuleLoader__.load({
           original: text,
           style,
           mode,
-          error: (typeof payload?.error === 'string' ? payload.error : '') || t('failed'),
+          error: polishErrorMessage(payload, t),
           startedAt,
         })
         return
       }
-      const mount = LIVE_MOUNTS.get(storeKey(sessionId))
-      // 只有「该会话正开着 + 草稿没被改动 + 功能A关闭」才照旧即时回填；
-      // 其余（已切走 / 改了草稿 / 功能A开启）一律留在 store，由预览条呈现。
+      // 只有「该会话正开着 + 草稿没被改动 + 预览条关闭」才照旧即时回填；
+      // 其余（已切走 / 改了草稿 / 预览条开启）一律留在 store，由预览条呈现。
       if (shouldApplyNow(mount, text)) {
         polishStore.consume(sessionId)
         mount.applyResult(payload.text, text)
@@ -404,10 +421,12 @@ window.__ModuleLoader__.load({
 }
 .dsh-pw-btn:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
 .dsh-pw-btn-primary { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
-.dsh-pw-settings { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
-.dsh-pw-settings-title { margin: 0 0 2px; font-size: 14px; color: var(--dsw-alias-label-primary); }
-.dsh-pw-settings label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-primary); cursor: pointer; }
-.dsh-pw-settings-hint { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-general-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.dsh-pw-general-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dsh-pw-general-label { font-size: 13px; color: var(--dsw-alias-label-primary); }
+.dsh-pw-general-hint { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-general-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dsw-alias-label-primary); cursor: pointer; flex: none; }
+.dsh-pw-menu-sep { height: 1px; margin: 4px 6px; background: var(--dsw-alias-border-l1); }
 .dsh-pw-cancel-hint {
   position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 1200;
   padding: 2px 8px; border-radius: 999px; white-space: nowrap;
@@ -573,7 +592,10 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 「可编辑预览条」是否开启（默认关；只在点击触发时读一次）。 */
+    /** 「可编辑预览条」偏好订阅表：右键菜单与「通用设置」行实时同步。 */
+    const previewDockSubs = new Set()
+
+    /** 「可编辑预览条」是否开启（默认关）。 */
     function readPreviewDock() {
       try {
         return window.localStorage.getItem(PREVIEW_KEY) === '1'
@@ -588,6 +610,17 @@ window.__ModuleLoader__.load({
       } catch {
         /* 隐私模式/配额满：仅丢失偏好，不影响本次选择 */
       }
+      previewDockSubs.forEach((f) => f())
+    }
+
+    function usePreviewDockSetting() {
+      const [on, setOn] = useState(readPreviewDock)
+      useEffect(() => {
+        const sync = () => setOn(readPreviewDock())
+        previewDockSubs.add(sync)
+        return () => previewDockSubs.delete(sync)
+      }, [])
+      return [on, writePreviewDock]
     }
 
     /** sessionStorage：按会话记住预览/编辑态，默认 preview。 */
@@ -647,13 +680,15 @@ window.__ModuleLoader__.load({
         else if (tok.startsWith('**')) out.push(h('strong', { key: `in-${n++}` }, tok.slice(2, -2)))
         else {
           const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok)
-          out.push(
-            h(
-              'a',
-              { key: `in-${n++}`, href: link[2], target: '_blank', rel: 'noreferrer' },
-              link[1],
-            ),
-          )
+          const href = link[2].trim()
+          // 仅放行安全协议（http/https/mailto），拦截 javascript:/data: 等链接。
+          if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+            out.push(
+              h('a', { key: `in-${n++}`, href, target: '_blank', rel: 'noreferrer' }, link[1]),
+            )
+          } else {
+            out.push(link[1])
+          }
         }
         last = m.index + tok.length
       }
@@ -795,7 +830,7 @@ window.__ModuleLoader__.load({
     }
 
     /** 预览条正文：编辑态给 textarea，预览态给 Markdown（拿不到组件就用轻量兜底）。 */
-    function PreviewBody({ mode, text, onChange }) {
+    function PreviewBody({ mode, text, onChange, t }) {
       if (mode === 'edit') {
         return h('textarea', {
           className: 'dsh-pw-preview-text',
@@ -812,7 +847,10 @@ window.__ModuleLoader__.load({
               text,
               variant: 'compact',
               omitHtml: true,
-              labels: { code: { copyLabel: '复制', copiedLabel: '已复制' }, footnotes: '脚注' },
+              labels: {
+                code: { copyLabel: t('mdCopy'), copiedLabel: t('mdCopied') },
+                footnotes: t('mdFootnotes'),
+              },
             })
           : renderMarkdownLite(text),
       )
@@ -820,7 +858,7 @@ window.__ModuleLoader__.load({
 
     /**
      * 补全结果的可编辑预览条：读 polishStore（按会话）。该会话有 done/error 就展开，
-     * 即使功能A平时关着——有结果时也要让用户看到并能采用。采用/取消后消费即清。
+     * 即使预览条平时关着——切会话保留的结果也要让用户看到并能采用。采用/取消后消费即清。
      */
     function PreviewDock(props) {
       const { sessionId, useInput, inputActions, t } = props
@@ -841,8 +879,19 @@ window.__ModuleLoader__.load({
         setText(resultText)
       }, [resultText, sessionId])
 
+      // Esc 快捷关闭预览条（与浮层交互一致）。
+      const active = entry !== undefined && entry.status !== 'pending'
+      useEffect(() => {
+        if (!active) return undefined
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') polishStore.consume(sessionId)
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => document.removeEventListener('keydown', onKeyDown)
+      }, [active, sessionId])
+
       // 生成中由按钮转圈承担，预览条不出。
-      if (entry === undefined || entry.status === 'pending') return null
+      if (!active) return null
 
       const chooseMode = (next) => {
         setMode(next)
@@ -851,6 +900,12 @@ window.__ModuleLoader__.load({
       const onConsume = () => polishStore.consume(sessionId)
       const onFinish = (nextText, send) => {
         onConsume()
+        const mount = LIVE_MOUNTS.get(storeKey(sessionId))
+        if (!send && mount !== undefined) {
+          // 仅替换草稿时同样记下回退备份，与直接回填模式体验一致。
+          mount.applyResult(nextText, currentDraft)
+          return
+        }
         inputActions?.setDraft(nextText)
         if (send) inputActions?.submit?.()
       }
@@ -881,7 +936,7 @@ window.__ModuleLoader__.load({
         },
         h(PreviewHead, { stale, mode, t, onChooseMode: chooseMode }),
         stale ? h('div', { className: 'dsh-pw-preview-warn' }, t('staleWarning')) : null,
-        h(PreviewBody, { mode, text, onChange: setText }),
+        h(PreviewBody, { mode, text, onChange: setText, t }),
         h(PreviewActions, { stale, text, t, onFinish, onConsume }),
       )
     }
@@ -929,26 +984,105 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 设置页：一个开关控制「可编辑预览条」。切换即写 localStorage。 */
-    function PromptWitSettings(props) {
-      const { t } = props
-      const [on, setOn] = useState(readPreviewDock)
-      const toggle = (event) => {
-        const next = event.target.checked
-        setOn(next)
-        writePreviewDock(next)
-      }
+    /** 通用设置行（挂在「设置 → 通用」内，不占用左侧一级设置导航与默认齿轮图标）。 */
+    function PromptWitGeneralRow({ t }) {
+      const [on, setPreviewDock] = usePreviewDockSetting()
       return h(
         'div',
-        { className: 'dsh-pw-settings' },
-        h('h3', { className: 'dsh-pw-settings-title' }, t('settingsTitle')),
+        { className: 'dsh-pw-general-row' },
+        h(
+          'div',
+          { className: 'dsh-pw-general-text' },
+          h('span', { className: 'dsh-pw-general-label' }, t('settingsTitle')),
+          h('span', { className: 'dsh-pw-general-hint' }, t('previewHint')),
+        ),
         h(
           'label',
-          null,
-          h('input', { type: 'checkbox', checked: on, onChange: toggle }),
+          { className: 'dsh-pw-general-toggle' },
+          h('input', {
+            type: 'checkbox',
+            checked: on,
+            onChange: (event) => setPreviewDock(event.target.checked),
+          }),
           h('span', null, t('previewToggle')),
         ),
-        h('div', { className: 'dsh-pw-settings-hint' }, t('previewHint')),
+      )
+    }
+
+    /** 右键风格 / 模式 / 预览条开关菜单（独立组件，保持 PolishButton 体积与复杂度稳定）。 */
+    function WitMenu({
+      styleId,
+      modeId,
+      previewOn,
+      infoStyle,
+      menuRef,
+      t,
+      onChooseStyle,
+      onChooseMode,
+      onTogglePreview,
+      onHoverStyle,
+    }) {
+      return h(
+        'div',
+        {
+          className: 'dsh-pw-menu',
+          role: 'menu',
+          'aria-label': t('styleMenu'),
+          ref: menuRef,
+        },
+        h('div', { className: 'dsh-pw-menu-title' }, t('styleMenu')),
+        ...STYLE_ORDER.map((id) =>
+          h(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              className: 'dsh-pw-item',
+              role: 'menuitemradio',
+              'aria-checked': id === styleId,
+              'aria-describedby': infoStyle === id ? POPOVER_ID : undefined,
+              'data-style': id,
+              onClick: () => onChooseStyle(id),
+              onMouseEnter: () => onHoverStyle(id),
+              onFocus: () => onHoverStyle(id),
+              onMouseLeave: () => onHoverStyle((current) => (current === id ? undefined : current)),
+              onBlur: () => onHoverStyle((current) => (current === id ? undefined : current)),
+            },
+            h('span', { className: 'dsh-pw-check' }, id === styleId ? '✓' : ''),
+            h('span', null, t(`style.${id}`)),
+          ),
+        ),
+        h('div', { className: 'dsh-pw-menu-title' }, t('modeMenu')),
+        ...MODE_ORDER.map((id) =>
+          h(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              className: 'dsh-pw-item',
+              role: 'menuitemradio',
+              'aria-checked': id === modeId,
+              'data-mode': id,
+              onClick: () => onChooseMode(id),
+            },
+            h('span', { className: 'dsh-pw-check' }, id === modeId ? '✓' : ''),
+            h('span', null, t(`mode.${id}`)),
+          ),
+        ),
+        h('div', { className: 'dsh-pw-menu-sep', role: 'separator' }),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-pw-item',
+            role: 'menuitemcheckbox',
+            'aria-checked': previewOn,
+            'data-preview-toggle': '',
+            onClick: () => onTogglePreview(!previewOn),
+          },
+          h('span', { className: 'dsh-pw-check' }, previewOn ? '✓' : ''),
+          h('span', null, t('previewToggle')),
+        ),
       )
     }
 
@@ -960,6 +1094,8 @@ window.__ModuleLoader__.load({
       const [backup, setBackup] = useState(undefined)
       const [styleId, setStyleId] = useState(readStyle)
       const [modeId, setModeId] = useState(readMode)
+      const [previewOn, setPreviewDock] = usePreviewDockSetting()
+      const [noChangeHint, setNoChangeHint] = useState(false)
       const [menuOpen, setMenuOpen] = useState(false)
       const [hoveredStyle, setHoveredStyle] = useState(undefined)
       const [popover, setPopover] = useState(undefined)
@@ -967,6 +1103,7 @@ window.__ModuleLoader__.load({
       const [confirmCancel, setConfirmCancel] = useState(false)
       const wrapRef = useRef(null)
       const menuRef = useRef(null)
+      const noChangeTimerRef = useRef(null)
       /** 写入改写结果到观察到草稿变化之间的标记。 */
       const awaitingApplyRef = useRef(false)
 
@@ -982,6 +1119,13 @@ window.__ModuleLoader__.load({
       const loading = entry !== undefined && entry.status === 'pending'
       const errored = entry !== undefined && entry.status === 'error'
 
+      // 切会话时清掉上一会话的局部回退备份与短暂提示，避免串状态。
+      useEffect(() => {
+        awaitingApplyRef.current = false
+        setBackup(undefined)
+        setNoChangeHint(false)
+      }, [sessionId])
+
       // 把本按钮登记为该会话的「活挂载点」：完成时据此判断能否就地回填草稿。
       // 切会话会卸载本实例并注销登记，但**绝不 abort** 在途请求——结果交给 store，
       // 这也正是「切走再回来结果还在」的关键（旧代码在此 abort，结果就丢了）。
@@ -994,9 +1138,21 @@ window.__ModuleLoader__.load({
             setDraft?.(resultText)
             setBackup({ before: original, after: resultText })
           },
+          showNoChange: () => {
+            if (noChangeTimerRef.current !== null) clearTimeout(noChangeTimerRef.current)
+            setNoChangeHint(true)
+            noChangeTimerRef.current = setTimeout(() => {
+              noChangeTimerRef.current = null
+              setNoChangeHint(false)
+            }, 2500)
+          },
         }
         LIVE_MOUNTS.set(key, mount)
         return () => {
+          if (noChangeTimerRef.current !== null) {
+            clearTimeout(noChangeTimerRef.current)
+            noChangeTimerRef.current = null
+          }
           if (LIVE_MOUNTS.get(key) === mount) LIVE_MOUNTS.delete(key)
         }
       }, [sessionId, setDraft])
@@ -1105,56 +1261,18 @@ window.__ModuleLoader__.load({
 
       const menu =
         menuOpen && !loading
-          ? h(
-              'div',
-              {
-                className: 'dsh-pw-menu',
-                role: 'menu',
-                'aria-label': t('styleMenu'),
-                ref: menuRef,
-              },
-              h('div', { className: 'dsh-pw-menu-title' }, t('styleMenu')),
-              ...STYLE_ORDER.map((id) =>
-                h(
-                  'button',
-                  {
-                    key: id,
-                    type: 'button',
-                    className: 'dsh-pw-item',
-                    role: 'menuitemradio',
-                    'aria-checked': id === styleId,
-                    'aria-describedby': infoStyle === id ? POPOVER_ID : undefined,
-                    'data-style': id,
-                    onClick: () => chooseStyle(id),
-                    onMouseEnter: () => setHoveredStyle(id),
-                    onFocus: () => setHoveredStyle(id),
-                    onMouseLeave: () =>
-                      setHoveredStyle((current) => (current === id ? undefined : current)),
-                    onBlur: () =>
-                      setHoveredStyle((current) => (current === id ? undefined : current)),
-                  },
-                  h('span', { className: 'dsh-pw-check' }, id === styleId ? '✓' : ''),
-                  h('span', null, t(`style.${id}`)),
-                ),
-              ),
-              h('div', { className: 'dsh-pw-menu-title' }, t('modeMenu')),
-              ...MODE_ORDER.map((id) =>
-                h(
-                  'button',
-                  {
-                    key: id,
-                    type: 'button',
-                    className: 'dsh-pw-item',
-                    role: 'menuitemradio',
-                    'aria-checked': id === modeId,
-                    'data-mode': id,
-                    onClick: () => chooseMode(id),
-                  },
-                  h('span', { className: 'dsh-pw-check' }, id === modeId ? '✓' : ''),
-                  h('span', null, t(`mode.${id}`)),
-                ),
-              ),
-            )
+          ? h(WitMenu, {
+              styleId,
+              modeId,
+              previewOn,
+              infoStyle,
+              menuRef,
+              t,
+              onChooseStyle: chooseStyle,
+              onChooseMode: chooseMode,
+              onTogglePreview: setPreviewDock,
+              onHoverStyle: setHoveredStyle,
+            })
           : null
 
       return h(
@@ -1168,6 +1286,12 @@ window.__ModuleLoader__.load({
             ref: wrapRef,
             onMouseEnter: () => setHovering(true),
             onMouseLeave: () => setHovering(false),
+            onContextMenu: (event) => {
+              event.preventDefault()
+              // 空草稿时同样允许右键切换风格/模式/预览条（disabled button 不派发右键事件，故挂在 wrap）。
+              if (loading) return
+              setMenuOpen((open) => !open)
+            },
           },
           h(
             'button',
@@ -1178,16 +1302,10 @@ window.__ModuleLoader__.load({
               'data-style': styleId,
               'data-dsh-prompt-wit': '',
               onClick,
-              onContextMenu: (event) => {
-                event.preventDefault()
-                // 有内容才弹菜单；空内容（按钮置灰）时右键什么都不出。
-                if (loading || !hasContent) return
-                setMenuOpen((open) => !open)
-              },
               onKeyDown: (event) => {
                 if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                   event.preventDefault()
-                  if (!loading && hasContent) setMenuOpen((open) => !open)
+                  if (!loading) setMenuOpen((open) => !open)
                 }
               },
               disabled,
@@ -1198,6 +1316,18 @@ window.__ModuleLoader__.load({
             },
             loading ? h(LoadingSpinner) : reverting ? h(RevertIcon) : h(SparkIcon),
           ),
+          // 草稿已清晰无需修改时的短暂轻提示。
+          !loading && noChangeHint
+            ? h(
+                'span',
+                {
+                  className: 'dsh-pw-cancel-hint',
+                  role: 'status',
+                  'data-dsh-pw-no-change': '',
+                },
+                t('noChange'),
+              )
+            : null,
           // 生成中的悬浮引导：告诉用户「再点一下可以取消」，但不拦点击。
           loading && hovering && !confirmCancel
             ? h(
@@ -1281,17 +1411,16 @@ window.__ModuleLoader__.load({
           PreviewDock,
         ),
       )
-      // 设置页：一个开关控制预览条。
-      ctx.slots.inject('settings.section', () =>
+      // 通用设置行（挂在「设置 → 通用」，不再占用左侧一级设置导航与默认齿轮图标）。
+      ctx.slots.inject('settings.general.item', () =>
         ctx.slots.register(
           {
-            name: 'settings.section',
-            id: 'prompt-wit',
-            order: 60,
-            label: t('settingsTitle'),
+            name: 'settings.general.item',
+            id: 'prompt-wit-preview-setting',
+            order: 40,
             inject: () => ({ t }),
           },
-          PromptWitSettings,
+          PromptWitGeneralRow,
         ),
       )
       // 会话行左侧标记：该会话有 done/error 结果时占状态圆点那一格，否则整行原样。
@@ -1341,10 +1470,10 @@ window.__ModuleLoader__.load({
                 'style.lv.balanced': '中',
                 'style.desc.balanced':
                   '补齐目标、范围、约束、期望输出；完整但不注水，适合大多数日常需求。',
-                'style.mag.balanced': '量级：一句草稿会扩成多段，偏长。',
+                'style.mag.balanced': '量级：视草稿清晰度补充缺口，通常为原草稿 1–2 倍。',
                 'style.lv.concise': '短',
                 'style.desc.concise': '在保证不被误解的前提下尽量短，能省则省。',
-                'style.mag.concise': '四档里最短，但当前仍会明显扩写。',
+                'style.mag.concise': '四档中最精简，清晰草稿基本原样保留。',
                 'style.lv.detailed': '长',
                 'style.desc.detailed': '显式分节：任务 / 上下文 / 约束 / 输出格式，结构最完整。',
                 'style.mag.detailed': '最长，条目最多。',
@@ -1354,13 +1483,13 @@ window.__ModuleLoader__.load({
                 modeMenu: '补全方式',
                 'mode.two-step': '两步（更准）',
                 'mode.one-step': '一步（更快）',
-                settingsTitle: '妙思',
+                settingsTitle: '妙思 Prompt Wit',
                 previewTitle: '妙思补全预览 · 可编辑',
                 adoptSend: '采用并发送',
                 adoptOnly: '仅替换草稿',
                 cancelPreview: '取消',
-                previewToggle: '补全后显示可编辑预览条（A · 实验）',
-                previewHint: '关闭时为默认：结果直接回填输入框',
+                previewToggle: '补全后显示可编辑预览条',
+                previewHint: '关闭时直接回填输入框（可一键回退）；开启后先在输入框上方预览编辑',
                 previewTabPreview: '预览',
                 previewTabEdit: '编辑',
                 previewTitleError: '妙思补全失败',
@@ -1370,6 +1499,10 @@ window.__ModuleLoader__.load({
                 overwriteOnly: '仅替换草稿',
                 discard: '放弃',
                 retry: '重试',
+                noChange: '草稿已足够清晰，无需补全',
+                mdCopy: '复制',
+                mdCopied: '已复制',
+                mdFootnotes: '脚注',
                 cancelHint: '点击取消',
                 cancelConfirmTitle: '是否取消补全？',
                 cancelConfirmYes: '取消',
@@ -1393,10 +1526,11 @@ window.__ModuleLoader__.load({
                 'style.lv.balanced': 'Medium',
                 'style.desc.balanced':
                   'Complete but not padded: task, scope, constraints, expected output. Good default.',
-                'style.mag.balanced': 'Length: a short draft becomes several sections.',
+                'style.mag.balanced':
+                  'Length: fills only missing details, typically 1–2× the draft.',
                 'style.lv.concise': 'Short',
                 'style.desc.concise': 'As terse as possible without ambiguity.',
-                'style.mag.concise': 'Shortest of the four, but still expands noticeably.',
+                'style.mag.concise': 'Shortest of the four; clear drafts stay essentially as-is.',
                 'style.lv.detailed': 'Long',
                 'style.desc.detailed':
                   'Explicit sections: task, context, constraints, output format.',
@@ -1413,9 +1547,9 @@ window.__ModuleLoader__.load({
                 adoptSend: 'Adopt & send',
                 adoptOnly: 'Replace draft only',
                 cancelPreview: 'Cancel',
-                previewToggle: 'Show an editable preview bar after completion (A · experimental)',
+                previewToggle: 'Show editable preview bar after completion',
                 previewHint:
-                  'Off is the default: the result is written straight into the composer.',
+                  'Off writes directly into the composer (with one-click revert); on opens an editable preview above it.',
                 previewTabPreview: 'Preview',
                 previewTabEdit: 'Edit',
                 previewTitleError: 'Prompt Wit polish failed',
@@ -1425,6 +1559,10 @@ window.__ModuleLoader__.load({
                 overwriteOnly: 'Replace draft only',
                 discard: 'Discard',
                 retry: 'Retry',
+                noChange: 'Draft is already clear — no changes needed',
+                mdCopy: 'Copy',
+                mdCopied: 'Copied',
+                mdFootnotes: 'Footnotes',
                 cancelHint: 'Click to cancel',
                 cancelConfirmTitle: 'Cancel polishing?',
                 cancelConfirmYes: 'Cancel',

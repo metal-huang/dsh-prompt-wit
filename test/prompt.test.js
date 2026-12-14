@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
-import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import {
   apply,
   buildInstruction,
   buildResultExtras,
+  cleanResult,
   fidelityCheck,
   inject,
   looksClearEnough,
@@ -151,38 +150,15 @@ test('splitSections recognizes CRLF headings and keeps CRLF content', () => {
   assert.equal(sections[1].content, 'line1\r\nline2')
 })
 
-function makeMockReq(method, url, body) {
-  const chunks = body !== undefined ? [Buffer.from(JSON.stringify(body), 'utf8')] : []
-  const req = Readable.from(chunks)
-  req.method = method
-  req.url = url
-  return req
-}
-
-function makeMockRes() {
-  const res = new EventEmitter()
-  res.destroyed = false
-  res.writableEnded = false
-  res.status = null
-  res.body = null
-  res.writeHead = (status) => {
-    res.status = status
-  }
-  res.end = (chunk) => {
-    res.writableEnded = true
-    res.body = JSON.parse(String(chunk))
-  }
-  return res
-}
-
-function mountRoute(connection) {
+function mountFetchRoute(config = {}) {
   let registered
   const ctx = {
-    connection,
-    webServer: {
-      register(route) {
-        registered = route
-        return () => {}
+    connection: {
+      fetch: {
+        register(route) {
+          registered = route
+          return () => {}
+        },
       },
     },
     llm: {},
@@ -190,62 +166,57 @@ function mountRoute(connection) {
       fn()
     },
   }
-  apply(ctx, {})
+  apply(ctx, config)
   return registered
 }
 
-test('inject requires connection service alongside webServer and llm', () => {
-  assert.ok(inject.includes('connection'))
-  assert.ok(inject.includes('webServer'))
-  assert.ok(inject.includes('llm'))
+function makeJsonRequest(body) {
+  return new Request('http://127.0.0.1/api/dsh-prompt-wit/polish', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+test('cleanResult strips a single outer fence but preserves multiple code blocks', () => {
+  assert.equal(cleanResult('```md\n重构登录页\n```'), '重构登录页')
+  const multi = [
+    '```ts',
+    'const a = 1',
+    '```',
+    '',
+    '把上面的 `a` 改成下面的实现：',
+    '',
+    '```ts',
+    'const a = 2',
+    '```',
+  ].join('\n')
+  assert.equal(cleanResult(multi), multi)
 })
 
-test('polish route enforces auth across DSH 0.2.2 (requestRejection) and 0.2.3+ (admitted peer)', async () => {
-  const route = mountRoute({ requestRejection: () => 401 })
-  assert.equal(route.auth, 'required')
+test('inject requires connection and llm (no direct webServer coupling)', () => {
+  assert.deepEqual([...inject].sort(), ['connection', 'llm'])
+})
 
-  const r401 = makeMockRes()
-  await route.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r401)
-  assert.equal(r401.status, 401)
-  assert.equal(r401.body.ok, false)
-  assert.equal(r401.body.code, 'unauthorized')
+test('apply registers /api/dsh-prompt-wit/polish on connection.fetch and validates requests', async () => {
+  const route = mountFetchRoute({ rateLimitPerMinute: 3 })
+  assert.equal(route.path, '/api/dsh-prompt-wit/polish')
+  assert.deepEqual(route.methods, ['POST'])
+  assert.equal(route.requestBody, 'buffered')
 
-  const forbiddenRoute = mountRoute({ requestRejection: () => 403 })
-  const r403 = makeMockRes()
-  await forbiddenRoute.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), r403)
-  assert.equal(r403.status, 403)
-  assert.equal(r403.body.code, 'forbidden')
+  const badJson = await route.fetch(makeJsonRequest('{not-json'))
+  assert.equal(badJson.status, 400)
+  assert.equal((await badJson.json()).code, 'invalid_request')
 
-  // Neither admitted peer nor requestRejection -> fail-closed 403.
-  const failClosedRoute = mountRoute({})
-  const rClosed = makeMockRes()
-  await failClosedRoute.handler(makeMockReq('POST', '/dsh-prompt-wit/polish'), rClosed)
-  assert.equal(rClosed.status, 403)
-  assert.equal(rClosed.body.code, 'forbidden')
+  const tooBig = await route.fetch(makeJsonRequest({ text: 'a'.repeat(300 * 1024) }))
+  assert.equal(tooBig.status, 400)
+  assert.equal((await tooBig.json()).code, 'invalid_request')
 
-  // DSH 0.2.2-rc.x: requestRejection returns undefined -> passes auth fence.
-  const ok022 = mountRoute({ requestRejection: () => undefined })
-  const rOk022 = makeMockRes()
-  await ok022.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk022)
-  assert.equal(rOk022.status, 200)
-  assert.equal(rOk022.body.code, 'empty_input')
+  const emptyDraft = await route.fetch(makeJsonRequest({ text: '' }))
+  assert.equal(emptyDraft.status, 200)
+  assert.equal((await emptyDraft.json()).code, 'empty_input')
 
-  // DSH 0.2.3+: connection.requestRejection removed; WebServer passes admitted peer as 3rd arg.
-  const ok023 = mountRoute({})
-  const rOk023 = makeMockRes()
-  await ok023.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rOk023, {
-    id: 'peer-1',
-    signal: { aborted: false },
-  })
-  assert.equal(rOk023.status, 200)
-  assert.equal(rOk023.body.code, 'empty_input')
-
-  // DSH 0.2.3+: aborted peer is rejected with 401.
-  const rAborted = makeMockRes()
-  await ok023.handler(makeMockReq('POST', '/dsh-prompt-wit/polish', { text: '' }), rAborted, {
-    id: 'peer-1',
-    signal: { aborted: true },
-  })
-  assert.equal(rAborted.status, 401)
-  assert.equal(rAborted.body.code, 'unauthorized')
+  const rateLimited = await route.fetch(makeJsonRequest({ text: 'x' }))
+  assert.equal(rateLimited.status, 429)
+  assert.equal((await rateLimited.json()).code, 'rate_limited')
 })

@@ -1,12 +1,9 @@
 /* global fetch */
-// headless HTTP 行为通道 spec：先验证未鉴权请求被拒绝（401），再换取会话 Cookie POST /dsh-prompt-wit/polish 断言返回。
+// headless HTTP 行为通道 spec：验证 connection.fetch 挂载的 /api/dsh-prompt-wit/polish
+// 先对未鉴权请求返回 401，换取会话 Cookie 后返回 200 且产出非空补全文本。
 export default async function ({ instance, h, expect }) {
-  const unauth = await h.post('/dsh-prompt-wit/polish', { text: '把登录页按钮改成蓝色' })
+  const unauth = await h.post('/api/dsh-prompt-wit/polish', { text: '把登录页按钮改成蓝色' })
   expect(unauth.status === 401, `未鉴权请求应返回 HTTP 401，实际 ${unauth.status}`)
-  expect(
-    unauth.json?.ok === false && unauth.json?.code === 'unauthorized',
-    '应返回 unauthorized 错误码',
-  )
 
   // 通过 instance.url（带 token）换取宿主 browser-auth 会话 Cookie。
   const authRes = await fetch(instance.url, { redirect: 'manual' })
@@ -18,7 +15,7 @@ export default async function ({ instance, h, expect }) {
   expect(cookie.length > 0, '从 instance.url 应能换取到会话 Cookie')
 
   const r = await h.post(
-    '/dsh-prompt-wit/polish',
+    '/api/dsh-prompt-wit/polish',
     { text: '把登录页按钮改成蓝色' },
     { headers: { 'content-type': 'application/json', cookie } },
   )
