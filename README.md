@@ -88,8 +88,7 @@ prompt templates live in `packages/dsh-prompt-wit/src/prompts/`. The build write
 `packages/dsh-prompt-wit/client.js`, which is generated and not tracked by git.
 Never edit it by hand.
 
-See [AGENTS.md](AGENTS.md) for the repository rules and [docs/](docs) for the
-product and design notes.
+See [AGENTS.md](AGENTS.md) for the repository rules and development conventions.
 
 ## Contributing
 

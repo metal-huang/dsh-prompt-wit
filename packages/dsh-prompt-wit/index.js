@@ -4,7 +4,7 @@
  * 一条本机回环 HTTP 路由，把输入框的简略草稿「补全」成一段完整、明确的提示词。
  * 核心是「补全」不是「改写」：用上下文先理解真实意图，再补全。
  *
- * 默认路径（两步，见 docs/tech/TECH_提示词模板.md / docs/prd/20261119_PRD_三模式提示词补全.md §3-A）：
+ * 默认路径（两步：理解 → 补全）：
  *   1) 理解步：`messages = session.deriveMessages()` + 一条"只讲理解、不带工具"的 user 消息，
  *      用同一 provider/model 发 `ctx.llm.stream()`，拿到"理解"；
  *   2) 补全步：独立调用（FALLBACK_SYSTEM_PROMPT + 带 <understanding> 的 user 消息）据理解补全，
@@ -475,7 +475,7 @@ async function polishViaTwoStep(ctx, session, request, draft, styleId, signal, o
  * 模式 B：沿用当前对话·一步——完整上下文 + 一条补全指令，一次调用直接出最终提示词。
  * 调用方式是「沿用当前对话」：会话自身的 system 已在 deriveMessages 头部，故请求里**不加 `system`、不带 tools**
  * （加 FALLBACK_SYSTEM_PROMPT 会与主人设打架）；也不做理解步，只发一次 `llm.stream`。
- * 实测同主题草稿下易被上下文带偏，故不作默认（见 docs/prd/20261119_PRD_三模式提示词补全.md §3-B）。
+ * 实测同主题草稿下易被上下文带偏，故不作默认（需通过右键菜单主动切换）。
  */
 async function polishViaOneStep(ctx, session, request, draft, styleId, signal, options) {
   const header = typeof session?.requestHeader === 'function' ? session.requestHeader() : undefined
@@ -941,7 +941,7 @@ async function executePolishFetch({ ctx, body, requestSignal, options, inflight 
 /**
  * Host 半边：通过 `ctx.connection.fetch.register` 注册跨端鉴权路由（Web / Electron 桌面端通用）。
  * @param {object} ctx - 插件上下文。
- * @param {object} [config] - 行配置（见 docs/design/20261119_DESIGN_技术方案.md §9）。
+ * @param {object} [config] - 可选配置（maxInputChars / timeoutMs / fidelityGuard / rateLimitPerMinute）。
  */
 export function apply(ctx, config) {
   const options = normalizeConfig(config)

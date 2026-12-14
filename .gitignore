@@ -42,7 +42,7 @@ pnpm-debug.log*
 # 临时工作目录
 .tmp/
 
-# 第三方只读副本，见 .reference/SOURCES.md
+# 第三方只读参考目录（不入库）
 .reference/
 
 # 本地数据

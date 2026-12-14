@@ -3,8 +3,7 @@
 Rules for AI coding agents working in this repository. Humans are welcome to read
 it too: nothing here is agent-specific except the tone.
 
-产品与设计文档的阅读顺序见 [CLAUDE.md](CLAUDE.md)，用户文档见
-[README](README.md) / [README 中文](README.zh-CN.md)。
+用户文档见 [README](README.md) / [README 中文](README.zh-CN.md)，开发与目录约定见本文件与 [CLAUDE.md](CLAUDE.md)。
 
 ## 仓库长什么样
 
@@ -22,7 +21,6 @@ packages/dsh-prompt-wit/
 └── cordis.patch.yml     # 插件行
 gate/                    # 门禁脚本与基线（lint / 格式 / 重复代码 / husky 钩子）
 test/                    # node:test 单测
-docs/                    # 七类文档：prd design tech impl test spec backlog archive
 .release/                # 本地发布快照（不入库）
 ```
 
@@ -108,9 +106,3 @@ npm run release      # 构建 + 复制到 .release/，桌面 profile 用的快�
 `.release/` 不入库。发布脚本按 `package.json` 的 `files` 取文件，并要求该包
 没有运行时依赖（`dependencies` / `peerDependencies` / `optionalDependencies`
 都查）——运行时依赖必须打进 bundle。
-
-## 文档
-
-七类型词表（PRD / DESIGN / TECH / IMPL / CR / SPEC / BACKLOG），目录即大类，
-快照类文件名前置日期，活文档不带日期。详见
-[docs/spec/SPEC_文档规范.md](docs/spec/SPEC_文档规范.md)。

@@ -74,7 +74,7 @@ npm run release      # 发布桌面 profile 用的快照
 `packages/dsh-prompt-wit/src/prompts/`。构建产物是
 `packages/dsh-prompt-wit/client.js`，由 `npm run build` 生成、不入库，**不要手改**。
 
-仓库规则见 [AGENTS.md](AGENTS.md)，产品与设计文档见 [docs/](docs)。
+仓库规则与开发约定见 [AGENTS.md](AGENTS.md)。
 
 ## 贡献
 

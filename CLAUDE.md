@@ -1,7 +1,4 @@
-# 开源仓库说明（接线顺序 / 目录约定）
-
-本文件是**指针页**，只说「第一步看哪、第二步看哪」，不复制文档正文。
-权威内容在各文档内，本页不重复。
+# 开源仓库说明（目录与构建约定）
 
 ## 本仓库是什么
 
@@ -12,27 +9,7 @@
 有两条主路线：默认是「两步」（先理解、再用独立调用补全），可在按钮右键菜单切到
 「一步」（沿用当前对话、全上下文、一次调用）；全权限 fork 子代理默认关闭（安全红线）。
 
-## 阅读顺序
-
-| 顺序 | 文档 | 说明 |
-|---|---|---|
-| 1 | [PRD 三模式提示词补全](docs/prd/20261119_PRD_三模式提示词补全.md) | 需求、三种模式边界、决策与验收 |
-| 2 | [DESIGN 技术方案](docs/design/20261119_DESIGN_技术方案.md) | 调用方式/上下文/调用次数设计、风险、配置 |
-| 3 | [TECH 提示词模板](docs/tech/TECH_提示词模板.md) | 逐字模板与调用方式规则（真源在 `src/prompts/`） |
-| 4 | [TECH 竞品对照](docs/tech/TECH_竞品对照.md) | 与 6 个同类插件的交互/管线对照 |
-| 5 | [IMPL 对抗审查修复](docs/impl/20261119_IMPL_对抗审查修复.md) | 审查发现与修复记录 |
-| 6 | [TEST 真机实测记录](docs/test/20261119_TEST_真机实测记录.md) | 真机证据与阻断性问题 |
-
-## 文档类型词表（本仓库采用）
-
-七类：PRD / DESIGN / TECH / IMPL / CR / SPEC / BACKLOG。
-
-- 快照类（PRD / DESIGN / IMPL / CR）：文件名前置创建日期，`docs/<类型目录>/`
-- 活文档（TECH / SPEC）：文件名不带日期，留各自目录的根
-- 目录即大类：文档进与自身类型同名的目录
-
-本仓库在
-[SPEC_文档规范](docs/spec/SPEC_文档规范.md) 留指针与本项目选择。
+仓库协作规则见 [AGENTS.md](AGENTS.md)，安装与功能说明见 [README.md](README.md) / [README.zh-CN.md](README.zh-CN.md)。
 
 ## 代码在哪、怎么构建
 
@@ -70,17 +47,3 @@ npm run release   # 构建 + 复制到 .release/，桌面版刷新窗口即生�
   失败或中断都不会留下残缺快照，上一版留在 `.release/.previous` 可回滚
 - `.release/` 不入库；发布脚本按 `package.json` 的 `files` 取文件，并要求该包
   无运行时依赖（`dependencies` / `peerDependencies` / `optionalDependencies` 都查）
-
-## 目录结构
-
-```text
-docs/
-├── prd/       # 需求（快照）
-├── design/    # 技术设计（快照）
-├── tech/      # 技术现状活文档
-├── impl/      # 实现落地记录（快照）
-├── spec/      # 规范类活文档
-├── test/      # 测试用例与验证状态
-├── backlog/   # 点子备忘（含待验证、待补测试、待办、待评估）
-└── archive/   # 归档（唯一去向，历史在 git log）
-```
