@@ -175,7 +175,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    /** 真正发请求并解析 JSON；优先走 DSH 跨端连接层（Web / Electron 桌面端通用）。 */
+    /** 真正发请求并解析 JSON：优先自定义 transport.fetch，否则一律同源 /api（Web 与桌面协议代理通用）。 */
     async function postPolish({ sessionId, text, style, mode, signal }) {
       const body = { text, style, mode }
       if (typeof sessionId === 'string' && sessionId !== '') body.sessionId = sessionId
@@ -186,17 +186,12 @@ window.__ModuleLoader__.load({
         signal,
       }
       const transport = globalThis.__DSH_TRANSPORT__
-      let response
-      if (typeof transport?.fetch === 'function') {
-        response = await transport.fetch(ROUTE, init)
-      } else if (typeof transport?.streamBaseUrl === 'string' && transport.streamBaseUrl !== '') {
-        response = await fetch(new URL(ROUTE.slice(1), transport.streamBaseUrl).href, {
-          ...init,
-          credentials: 'include',
-        })
-      } else {
-        response = await fetch(ROUTE, init)
-      }
+      // 桌面端（dsh-app://app）的认证 Cookie 由主进程私有保管，同源 /api 请求会经 forwardWebRequest
+      // 注入凭据转发到本机服务；切勿直接请求 streamBaseUrl（会绕过认证代理并撞跨域围栏）。
+      const response =
+        typeof transport?.fetch === 'function'
+          ? await transport.fetch(ROUTE, init)
+          : await fetch(ROUTE, init)
       const payload = await response.json().catch(() => undefined)
       return { response, payload }
     }
@@ -329,9 +324,9 @@ window.__ModuleLoader__.load({
   background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer;
   transition: background-color 0.15s ease, opacity 0.15s ease;
 }
-.dsh-pw-button:hover:not(:disabled) { background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
-.dsh-pw-button:active:not(:disabled) { opacity: 0.8; }
-.dsh-pw-button:disabled { opacity: 0.7; cursor: not-allowed; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-button:hover:not(:disabled):not([aria-disabled="true"]) { background-color: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
+.dsh-pw-button:active:not(:disabled):not([aria-disabled="true"]) { opacity: 0.8; }
+.dsh-pw-button:disabled, .dsh-pw-button[aria-disabled="true"] { opacity: 0.7; cursor: not-allowed; color: var(--dsw-alias-label-tertiary); }
 .dsh-pw-button:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
 .dsh-pw-button[data-state="loading"] { cursor: default; }
 .dsh-pw-button[data-state="revert"] { color: var(--dsw-alias-label-tertiary); }
@@ -879,12 +874,20 @@ window.__ModuleLoader__.load({
         setText(resultText)
       }, [resultText, sessionId])
 
-      // Esc 快捷关闭预览条（与浮层交互一致）。
+      // Esc 快捷关闭预览条：若更高层浮层（右键菜单/弹窗/下拉列表）打开或已消费该按键，绝不误删预览结果。
       const active = entry !== undefined && entry.status !== 'pending'
       useEffect(() => {
         if (!active) return undefined
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') polishStore.consume(sessionId)
+          if (event.key !== 'Escape' || event.defaultPrevented) return
+          if (
+            document.querySelector(
+              '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]',
+            ) !== null
+          ) {
+            return
+          }
+          polishStore.consume(sessionId)
         }
         document.addEventListener('keydown', onKeyDown)
         return () => document.removeEventListener('keydown', onKeyDown)
@@ -1182,7 +1185,11 @@ window.__ModuleLoader__.load({
           setMenuOpen(false)
         }
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') setMenuOpen(false)
+          if (event.key !== 'Escape') return
+          // 菜单在最上层时独占 Esc，防止同时触发下层 PreviewDock 关闭并丢弃补全结果。
+          event.preventDefault()
+          event.stopPropagation()
+          setMenuOpen(false)
         }
         document.addEventListener('pointerdown', onPointerDown, true)
         document.addEventListener('keydown', onKeyDown, true)
@@ -1250,8 +1257,14 @@ window.__ModuleLoader__.load({
               ? t('empty')
               : `${t('tooltip')} · ${styleLabel} · ${t(`mode.${modeId}`)}`
       const disabled = loading ? false : busy || !hasContent
-      // 生成中单击不再直接取消：先弹确认框，点「取消」才真正 abort（AC12）。
-      const onClick = loading ? () => setConfirmCancel(true) : reverting ? revert : trigger
+      // 生成中单击先弹确认框；禁点态保留焦点以便键盘 Shift+F10/ContextMenu 打开菜单，左键/回车静默忽略。
+      const onClick = loading
+        ? () => setConfirmCancel(true)
+        : disabled
+          ? undefined
+          : reverting
+            ? revert
+            : trigger
 
       // 当前该显示哪一档的说明框（三个条件都满足才显示）。
       const infoStyle =
@@ -1288,7 +1301,6 @@ window.__ModuleLoader__.load({
             onMouseLeave: () => setHovering(false),
             onContextMenu: (event) => {
               event.preventDefault()
-              // 空草稿时同样允许右键切换风格/模式/预览条（disabled button 不派发右键事件，故挂在 wrap）。
               if (loading) return
               setMenuOpen((open) => !open)
             },
@@ -1308,7 +1320,7 @@ window.__ModuleLoader__.load({
                   if (!loading) setMenuOpen((open) => !open)
                 }
               },
-              disabled,
+              'aria-disabled': disabled ? 'true' : undefined,
               title: label,
               'aria-label': label,
               'aria-haspopup': loading ? 'dialog' : 'menu',

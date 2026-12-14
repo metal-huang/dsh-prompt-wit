@@ -202,15 +202,35 @@ test('apply registers /api/dsh-prompt-wit/polish on connection.fetch and validat
   const route = mountFetchRoute({ rateLimitPerMinute: 3 })
   assert.equal(route.path, '/api/dsh-prompt-wit/polish')
   assert.deepEqual(route.methods, ['POST'])
-  assert.equal(route.requestBody, 'buffered')
+  assert.equal(route.requestBody, 'streaming')
 
   const badJson = await route.fetch(makeJsonRequest('{not-json'))
   assert.equal(badJson.status, 400)
   assert.equal((await badJson.json()).code, 'invalid_request')
 
-  const tooBig = await route.fetch(makeJsonRequest({ text: 'a'.repeat(300 * 1024) }))
+  let pulls = 0
+  let cancelled = false
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(new Uint8Array(64 * 1024).fill(97))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const tooBig = await route.fetch(
+    new Request('http://127.0.0.1/api/dsh-prompt-wit/polish', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: oversizedStream,
+      duplex: 'half',
+    }),
+  )
   assert.equal(tooBig.status, 400)
   assert.equal((await tooBig.json()).code, 'invalid_request')
+  assert.equal(cancelled, true)
+  assert.ok(pulls <= 6, `should abort streaming early past 256 KiB (got ${pulls} pulls)`)
 
   const emptyDraft = await route.fetch(makeJsonRequest({ text: '' }))
   assert.equal(emptyDraft.status, 200)
@@ -219,4 +239,16 @@ test('apply registers /api/dsh-prompt-wit/polish on connection.fetch and validat
   const rateLimited = await route.fetch(makeJsonRequest({ text: 'x' }))
   assert.equal(rateLimited.status, 429)
   assert.equal((await rateLimited.json()).code, 'rate_limited')
+})
+
+test('apply clamps out-of-range timeoutMs and never leaks inflight lock', async () => {
+  for (const timeoutMs of [-1, 0, 9_999_999_999]) {
+    const route = mountFetchRoute({ timeoutMs, rateLimitPerMinute: 10 })
+    const first = await route.fetch(makeJsonRequest({ sessionId: 's-1', text: '' }))
+    assert.equal(first.status, 200)
+    assert.equal((await first.json()).code, 'empty_input')
+    const second = await route.fetch(makeJsonRequest({ sessionId: 's-1', text: '' }))
+    assert.equal(second.status, 200)
+    assert.equal((await second.json()).code, 'empty_input')
+  }
 })

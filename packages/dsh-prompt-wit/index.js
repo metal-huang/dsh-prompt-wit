@@ -42,6 +42,9 @@ const MAX_BODY_BYTES = 256 * 1024
 /** 一次旁路调用（含两步理解+补全+可选保真重试）的兜底截止时间。 */
 const DEFAULT_TIMEOUT_MS = 120_000
 
+/** AbortSignal.timeout / setTimeout 合法上限（32 位有符号毫秒最大值）。 */
+const MAX_TIMEOUT_MS = 2_147_483_647
+
 /** 一条只用于本次请求的 user 消息（llm 服务的普通消息结构）。 */
 function instructionMessage(draft, styleId, mode, understanding) {
   return {
@@ -223,15 +226,48 @@ export function buildResultExtras(result) {
   }
 }
 
-/** 从 WHATWG Request 读受字节上限约束的 JSON 请求体；超限或非法返回 undefined。 */
-async function readJsonRequest(request) {
-  let raw
-  try {
-    raw = await request.text()
-  } catch {
+/** 提前拒绝声明长度已超过上限的请求体。 */
+function isDeclaredOversized(request) {
+  const declared = Number(request.headers?.get?.('content-length'))
+  return Number.isFinite(declared) && declared > MAX_BODY_BYTES
+}
+
+/** 逐块读 ReadableStream 直到结束或超限；超限时立即 cancel 并返回 undefined。 */
+async function collectBoundedChunks(reader) {
+  const chunks = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return Buffer.concat(chunks, total).toString('utf8')
+    total += value.byteLength
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {})
+      return undefined
+    }
+    chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+  }
+}
+
+/** 按字节上限流式读取 WHATWG Request 正文为 UTF-8 字符串；超限或读取失败立即 cancel 并返回 undefined。 */
+async function readBoundedUtf8(request) {
+  if (isDeclaredOversized(request)) {
+    await request.body?.cancel?.().catch(() => {})
     return undefined
   }
-  if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) return undefined
+  if (request.body === null || request.body === undefined) return ''
+  const reader = request.body.getReader()
+  try {
+    return await collectBoundedChunks(reader)
+  } catch {
+    await reader.cancel().catch(() => {})
+    return undefined
+  }
+}
+
+/** 从 WHATWG Request 流式读受字节上限约束的 JSON 请求体；超限或非法返回 undefined。 */
+async function readJsonRequest(request) {
+  const raw = await readBoundedUtf8(request)
+  if (raw === undefined) return undefined
   if (raw.trim() === '') return {}
   try {
     const value = JSON.parse(raw)
@@ -858,12 +894,19 @@ function jsonResponse(status, value) {
   })
 }
 
+/** 校验超时毫秒数，越界或非法值回退默认，避免 AbortSignal.timeout 同步抛 ERR_OUT_OF_RANGE。 */
+function normalizeTimeoutMs(raw) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_TIMEOUT_MS
+  const value = Math.trunc(raw)
+  return value >= 1 && value <= MAX_TIMEOUT_MS ? value : DEFAULT_TIMEOUT_MS
+}
+
 /** 归一化插件配置。 */
 function normalizeConfig(config) {
   const c = config && typeof config === 'object' ? config : {}
   return {
     maxInputChars: Number.isFinite(c.maxInputChars) ? c.maxInputChars : 20_000,
-    timeoutMs: Number.isFinite(c.timeoutMs) ? c.timeoutMs : DEFAULT_TIMEOUT_MS,
+    timeoutMs: normalizeTimeoutMs(c.timeoutMs),
     fidelityGuard: c.fidelityGuard !== false,
     rateLimitPerMinute: Number.isFinite(c.rateLimitPerMinute) ? c.rateLimitPerMinute : 20,
     // 安全红线：全权限子代理默认关闭，必须显式 useSubagent:true 才走（且仍需先做只读降权改造）。
@@ -880,9 +923,9 @@ async function executePolishFetch({ ctx, body, requestSignal, options, inflight 
     return jsonResponse(429, { ok: false, code: 'busy', error: '该会话已有一个补全在途，请稍候' })
   }
   if (sid !== '') inflight.add(sid)
-  const timeout = AbortSignal.timeout(options.timeoutMs)
-  const signal = requestSignal !== undefined ? AbortSignal.any([requestSignal, timeout]) : timeout
   try {
+    const timeout = AbortSignal.timeout(options.timeoutMs)
+    const signal = requestSignal !== undefined ? AbortSignal.any([requestSignal, timeout]) : timeout
     return jsonResponse(200, await polish(ctx, body, signal, options))
   } catch (error) {
     return jsonResponse(500, {
@@ -919,7 +962,7 @@ export function apply(ctx, config) {
       ctx.connection.fetch.register({
         path: ROUTE_PATH,
         methods: ['POST'],
-        requestBody: 'buffered',
+        requestBody: 'streaming',
         fetch: async (request) => {
           if (!allowCall()) {
             return jsonResponse(429, {
