@@ -396,26 +396,26 @@ test('client locale dictionaries localize all server error codes in both zh and 
     },
     slots: { inject: () => {}, register: () => {} },
   })
-  const codes = [
-    'no_model',
-    'busy',
-    'rate_limited',
-    'aborted',
-    'fidelity_failed',
-    'not_completed',
-    'tool_calls',
-    'tool_call_leak',
-    'empty_result',
-    'empty_input',
-    'too_long',
-    'draft_too_vague',
-    'invalid_request',
-    'internal',
-  ]
-  for (const code of codes) {
-    assert.equal(typeof dicts.zh[`err.${code}`], 'string')
+  // Derive the error-code inventory directly from index.js (single source of truth)
+  // so adding a new host error code without updating client i18n fails immediately.
+  const hostSource = readFileSync(
+    new URL('../packages/dsh-prompt-wit/index.js', import.meta.url),
+    'utf8',
+  )
+  const hostCodes = new Set(
+    [...hostSource.matchAll(/ok:\s*false,\s*code:\s*'([a-z0-9_]+)'/g)].map((m) => m[1]),
+  )
+  // llm_error intentionally surfaces the upstream provider error message.
+  hostCodes.delete('llm_error')
+  assert.ok(hostCodes.size >= 10, 'should discover host error codes from index.js')
+  for (const code of hostCodes) {
+    assert.ok(
+      source.includes(`'${code}'`),
+      `client.js KNOWN_ERROR_CODES is missing host error code '${code}'`,
+    )
+    assert.equal(typeof dicts.zh[`err.${code}`], 'string', `missing zh err.${code}`)
     assert.ok(dicts.zh[`err.${code}`].length > 0)
-    assert.equal(typeof dicts.en[`err.${code}`], 'string')
+    assert.equal(typeof dicts.en[`err.${code}`], 'string', `missing en err.${code}`)
     assert.ok(dicts.en[`err.${code}`].length > 0)
     assert.equal(HAS_CJK.test(dicts.en[`err.${code}`]), false)
   }

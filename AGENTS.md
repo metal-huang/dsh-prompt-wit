@@ -106,3 +106,16 @@ npm run release      # 构建 + 复制到 .release/，桌面 profile 用的快�
 `.release/` 不入库。发布脚本按 `package.json` 的 `files` 取文件，并要求该包
 没有运行时依赖（`dependencies` / `peerDependencies` / `optionalDependencies`
 都查）——运行时依赖必须打进 bundle。
+
+## 规则与守卫对照表（Rule Table）
+
+| 规则 / 常见错误类 | 强制手段（最高有效层级） |
+|---|---|
+| 禁止本机路径、私人邮箱、私密代理名、密钥、本地相邻目录 `file:`/symlink 依赖或国内镜像源进入仓库与 `package-lock.json` | **Gate（L2）**：`gate/privacy_check.mjs`（接入 `npm run check`、CI 与 `pre-commit` 钩子） |
+| 服务端路由必须用 `ctx.connection.fetch.register('/api/...')` + `requestBody: 'streaming'`，禁用 `webServer` / `requestRejection` / `buffered` | **ESLint error（L2）**：`eslint.config.mjs` `no-restricted-syntax` + **单测（L3）**：`test/prompt.test.js` 流式 256 KiB 截断测试 |
+| 客户端请求必须走 `transport.fetch` 或同源 `fetch('/api/...')`，禁止直连 `streamBaseUrl`（桌面端绕过 `forwardWebRequest` Cookie 代理） | **ESLint error（L2）**：`eslint.config.mjs` `no-restricted-syntax` |
+| 禁止占用一级 `settings.section`（会出现通用齿轮标签），单项设置挂 `settings.general.item` 与右键菜单 | **ESLint error（L2）**：`eslint.config.mjs` `no-restricted-syntax` |
+| Host 新增错误 `code` 必须同步中英本地化；英文草稿模板不得混入中文占位符 | **契约单测（L3）**：`test/prompt.test.js` 直接从 `index.js` 抽取全部 `code` 校验 `client.js` 双语字典，并断言英文模板 0 CJK |
+| 空草稿按钮需保留键盘聚焦（`aria-disabled` + `Shift+F10`），菜单与预览条同开时 `Esc` 分层关闭 | **浏览器 E2E（L3）**：`e2e/preview-dock.spec.mjs` |
+| 格式、重复率、复杂度、新文件零警告、Conventional Commit 标题 ≤ 72 字 | **Gate（L2）**：`gate/lint_runner.mjs` / `dup_check.mjs` / `format_check.mjs` / `pre_commit.mjs` / `commit_msg.mjs` 与 CI |
+| 保留真实 Git 提交演进（仅脱敏隐私，不擅自压成单提交）；首次发 npm 前向维护者确认是否带 `@scope` 前缀；异步等待务必注册真实定时器 | **协作约定（L4 · 人工判断）**：本表（外推前叠加 `git push` 人工确认） |
