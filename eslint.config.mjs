@@ -79,6 +79,51 @@ export default [
     },
   },
 
+  // Host guardrails: prevent recurring DSH 0.2.2/0.2.3+ auth and body-cap regressions.
+  {
+    files: ['packages/*/index.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'MemberExpression[property.name="webServer"], Literal[value="webServer"]',
+          message:
+            "Use ctx.connection.fetch.register({ path: '/api/...', requestBody: 'streaming', ... }) instead of ctx.webServer — works across Web/Desktop and DSH 0.2.2/0.2.3+.",
+        },
+        {
+          selector: 'MemberExpression[property.name="requestRejection"]',
+          message:
+            "connection.requestRejection was removed in DSH 0.2.3+; use ctx.connection.fetch.register('/api/...') so DSH enforces Host/Origin and auth automatically.",
+        },
+        {
+          selector: 'Property[key.name="requestBody"][value.value="buffered"]',
+          message:
+            "Use requestBody: 'streaming' with readJsonRequest() so payloads over 256 KiB abort before Host buffers up to 300 MiB.",
+        },
+      ],
+    },
+  },
+
+  // Client guardrails: prevent Electron Desktop auth bypass and stray top-level Settings nav tabs.
+  {
+    files: ['packages/*/src/client.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'MemberExpression[property.name="streamBaseUrl"]',
+          message:
+            "Do not fetch streamBaseUrl directly — on Electron Desktop (dsh-app://app) it bypasses forwardWebRequest cookie injection; use transport.fetch or same-origin fetch('/api/...').",
+        },
+        {
+          selector: 'Literal[value="settings.section"]',
+          message:
+            'Do not occupy top-level settings.section (renders a generic gear tab); use settings.general.item and the composer right-click menu.',
+        },
+      ],
+    },
+  },
+
   // Test files may use the node:test shape freely.
   {
     files: ['test/**/*.js', 'packages/*/test/**/*.js'],
