@@ -11,6 +11,7 @@
  */
 
 import { ESLint } from 'eslint'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import prettier from 'prettier'
@@ -106,6 +107,16 @@ if (addedJs.length > 0) {
   console.log(`  ok (${addedJs.length} new file(s))`)
 } else {
   console.log('  ok (no new files)')
+}
+
+// ---- 5. privacy & lockfile hygiene --------------------------------------
+try {
+  execFileSync(process.execPath, [join(ROOT, 'gate', 'privacy_check.mjs'), '--staged'], {
+    cwd: ROOT,
+    stdio: 'inherit',
+  })
+} catch {
+  process.exit(1)
 }
 
 console.log('\npre-commit passed')
