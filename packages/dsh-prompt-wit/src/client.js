@@ -416,11 +416,23 @@ window.__ModuleLoader__.load({
 }
 .dsh-pw-btn:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); }
 .dsh-pw-btn-primary { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
-.dsh-pw-general-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
-.dsh-pw-general-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.dsh-pw-general-label { font-size: 13px; color: var(--dsw-alias-label-primary); }
-.dsh-pw-general-hint { font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); }
-.dsh-pw-general-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dsw-alias-label-primary); cursor: pointer; flex: none; }
+.dsh-pw-general-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }
+.dsh-pw-general-text { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dsh-pw-general-label { font-size: 14px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.dsh-pw-general-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.dsh-pw-switch {
+  position: relative; flex: none; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px;
+  background: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.35)); cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.dsh-pw-switch[aria-checked="true"] { background: var(--dsw-alias-label-primary, #111); }
+.dsh-pw-switch-knob {
+  display: block; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  transition: transform 0.15s ease;
+}
+.dsh-pw-switch[aria-checked="true"] .dsh-pw-switch-knob { transform: translateX(16px); }
+.dsh-pw-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .dsh-pw-menu-sep { height: 1px; margin: 4px 6px; background: var(--dsw-alias-border-l1); }
 .dsh-pw-cancel-hint {
   position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 1200;
@@ -987,27 +999,30 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 通用设置行（挂在「设置 → 通用」内，不占用左侧一级设置导航与默认齿轮图标）。 */
+    /** 通用设置行（挂在「设置 → 通用设置」内，视觉与原生开关行一致，不占用左侧一级设置导航）。 */
     function PromptWitGeneralRow({ t }) {
       const [on, setPreviewDock] = usePreviewDockSetting()
+      const rowTitle = `${t('settingsTitle')} · ${t('previewToggle')}`
       return h(
         'div',
         { className: 'dsh-pw-general-row' },
         h(
           'div',
           { className: 'dsh-pw-general-text' },
-          h('span', { className: 'dsh-pw-general-label' }, t('settingsTitle')),
+          h('span', { className: 'dsh-pw-general-label' }, rowTitle),
           h('span', { className: 'dsh-pw-general-hint' }, t('previewHint')),
         ),
         h(
-          'label',
-          { className: 'dsh-pw-general-toggle' },
-          h('input', {
-            type: 'checkbox',
-            checked: on,
-            onChange: (event) => setPreviewDock(event.target.checked),
-          }),
-          h('span', null, t('previewToggle')),
+          'button',
+          {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': on,
+            'aria-label': rowTitle,
+            className: 'dsh-pw-switch',
+            onClick: () => setPreviewDock(!on),
+          },
+          h('span', { className: 'dsh-pw-switch-knob', 'aria-hidden': true }),
         ),
       )
     }
@@ -1289,112 +1304,107 @@ window.__ModuleLoader__.load({
           : null
 
       return h(
-        React.Fragment,
-        null,
-        h('style', { 'data-plugin': '@metal-huang/dsh-prompt-wit' }, CSS),
-        h(
-          'span',
-          {
-            className: 'dsh-pw-wrap',
-            ref: wrapRef,
-            onMouseEnter: () => setHovering(true),
-            onMouseLeave: () => setHovering(false),
-            onContextMenu: (event) => {
-              event.preventDefault()
-              if (loading) return
-              setMenuOpen((open) => !open)
-            },
+        'span',
+        {
+          className: 'dsh-pw-wrap',
+          ref: wrapRef,
+          onMouseEnter: () => setHovering(true),
+          onMouseLeave: () => setHovering(false),
+          onContextMenu: (event) => {
+            event.preventDefault()
+            if (loading) return
+            setMenuOpen((open) => !open)
           },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'dsh-pw-button',
-              'data-state': loading ? 'loading' : reverting ? 'revert' : 'idle',
-              'data-style': styleId,
-              'data-dsh-prompt-wit': '',
-              onClick,
-              onKeyDown: (event) => {
-                if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                  event.preventDefault()
-                  if (!loading) setMenuOpen((open) => !open)
-                }
-              },
-              'aria-disabled': disabled ? 'true' : undefined,
-              title: label,
-              'aria-label': label,
-              'aria-haspopup': loading ? 'dialog' : 'menu',
-              'aria-expanded': loading ? confirmCancel : menuOpen,
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-pw-button',
+            'data-state': loading ? 'loading' : reverting ? 'revert' : 'idle',
+            'data-style': styleId,
+            'data-dsh-prompt-wit': '',
+            onClick,
+            onKeyDown: (event) => {
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                if (!loading) setMenuOpen((open) => !open)
+              }
             },
-            loading ? h(LoadingSpinner) : reverting ? h(RevertIcon) : h(SparkIcon),
-          ),
-          // 草稿已清晰无需修改时的短暂轻提示。
-          !loading && noChangeHint
-            ? h(
-                'span',
-                {
-                  className: 'dsh-pw-cancel-hint',
-                  role: 'status',
-                  'data-dsh-pw-no-change': '',
-                },
-                t('noChange'),
-              )
-            : null,
-          // 生成中的悬浮引导：告诉用户「再点一下可以取消」，但不拦点击。
-          loading && hovering && !confirmCancel
-            ? h(
-                'span',
-                { className: 'dsh-pw-cancel-hint', 'data-dsh-pw-cancel-hint': '' },
-                t('cancelHint'),
-              )
-            : null,
-          // 再点一下才弹确认框；点「取消」才真正 aborted，「继续」继续跑。
-          loading && confirmCancel
-            ? h(
-                'div',
-                {
-                  className: 'dsh-pw-confirm',
-                  role: 'dialog',
-                  'aria-label': t('cancelConfirmTitle'),
-                  'data-dsh-pw-cancel-confirm': '',
-                },
-                h('div', { className: 'dsh-pw-confirm-title' }, t('cancelConfirmTitle')),
-                h(
-                  'div',
-                  { className: 'dsh-pw-confirm-actions' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-pw-btn dsh-pw-btn-primary',
-                      'data-dsh-pw-cancel-yes': '',
-                      onClick: () => cancelPolish(sessionId),
-                    },
-                    t('cancelConfirmYes'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dsh-pw-btn',
-                      'data-dsh-pw-cancel-no': '',
-                      onClick: () => setConfirmCancel(false),
-                    },
-                    t('cancelConfirmNo'),
-                  ),
-                ),
-              )
-            : null,
-          menu,
-          infoStyle !== undefined
-            ? h(StyleInfoPopover, {
-                styleId: infoStyle,
-                left: popover.left,
-                top: popover.top,
-                t,
-              })
-            : null,
+            'aria-disabled': disabled ? 'true' : undefined,
+            title: label,
+            'aria-label': label,
+            'aria-haspopup': loading ? 'dialog' : 'menu',
+            'aria-expanded': loading ? confirmCancel : menuOpen,
+          },
+          loading ? h(LoadingSpinner) : reverting ? h(RevertIcon) : h(SparkIcon),
         ),
+        // 草稿已清晰无需修改时的短暂轻提示。
+        !loading && noChangeHint
+          ? h(
+              'span',
+              {
+                className: 'dsh-pw-cancel-hint',
+                role: 'status',
+                'data-dsh-pw-no-change': '',
+              },
+              t('noChange'),
+            )
+          : null,
+        // 生成中的悬浮引导：告诉用户「再点一下可以取消」，但不拦点击。
+        loading && hovering && !confirmCancel
+          ? h(
+              'span',
+              { className: 'dsh-pw-cancel-hint', 'data-dsh-pw-cancel-hint': '' },
+              t('cancelHint'),
+            )
+          : null,
+        // 再点一下才弹确认框；点「取消」才真正 aborted，「继续」继续跑。
+        loading && confirmCancel
+          ? h(
+              'div',
+              {
+                className: 'dsh-pw-confirm',
+                role: 'dialog',
+                'aria-label': t('cancelConfirmTitle'),
+                'data-dsh-pw-cancel-confirm': '',
+              },
+              h('div', { className: 'dsh-pw-confirm-title' }, t('cancelConfirmTitle')),
+              h(
+                'div',
+                { className: 'dsh-pw-confirm-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-pw-btn dsh-pw-btn-primary',
+                    'data-dsh-pw-cancel-yes': '',
+                    onClick: () => cancelPolish(sessionId),
+                  },
+                  t('cancelConfirmYes'),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dsh-pw-btn',
+                    'data-dsh-pw-cancel-no': '',
+                    onClick: () => setConfirmCancel(false),
+                  },
+                  t('cancelConfirmNo'),
+                ),
+              ),
+            )
+          : null,
+        menu,
+        infoStyle !== undefined
+          ? h(StyleInfoPopover, {
+              styleId: infoStyle,
+              left: popover.left,
+              top: popover.top,
+              t,
+            })
+          : null,
       )
     }
 
@@ -1588,6 +1598,15 @@ window.__ModuleLoader__.load({
           'prompt-wit: dictionaries',
         )
         const t = ctx.locale.bind(NS)
+        // 全局注入一份样式，确保「设置 → 通用」、侧边栏标记与输入框按钮在任意视图下都带样式。
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return undefined
+          const style = document.createElement('style')
+          style.setAttribute('data-plugin', '@metal-huang/dsh-prompt-wit')
+          style.textContent = CSS
+          document.head.appendChild(style)
+          return () => style.remove()
+        }, 'prompt-wit: styles')
         registerEntries(ctx, t)
       },
     }
