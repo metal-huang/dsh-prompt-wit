@@ -31,6 +31,19 @@ export const STYLE_LENGTH = {
 /** 独立调用（基线 / 模式 A 第二步）用的 system 提示——角色与动机放这里（不是塞进 user 消息）。 */
 export const FALLBACK_SYSTEM_PROMPT = `You are a prompt completion assistant. Your job is to turn a user's terse raw instruction (inside <user_original_instruction> tags) into the next instruction the user will send to the AI in this same conversation — which already has the full preceding context. So do NOT restate background, facts, tech stack, or decisions the recipient already knows; only add what the draft leaves unclear and what will affect execution (goal, boundaries, hard constraints, expected output). If context or an <understanding> brief is provided, use it to resolve references; if only the draft is provided, complete from the draft alone and mark only genuinely critical gaps as "待确认" instead of inventing. Preserve the user's real intent and every concrete fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim; never invent requirements that contradict the draft or the context. Follow the length/expansion policy in the <style> block: keep it brief when the style says so, and expand into structure only as far as that style allows. Return only the completed instruction text, in the draft's language.`
 
+/** 英文/非 CJK 草稿独立调用用的 system 提示：规则与中文版完全一致，仅缺口占位词为 "TBD"。 */
+export const FALLBACK_SYSTEM_PROMPT_EN = FALLBACK_SYSTEM_PROMPT.replace('"待确认"', '"TBD"')
+
+/** 检测草稿语言：含 CJK 汉字按中文处理，其余按英文处理。 */
+export function detectDraftLocale(draft) {
+  return /[\u3400-\u9fff\uf900-\ufaff]/u.test(String(draft ?? '')) ? 'zh' : 'en'
+}
+
+/** 按草稿语言选取独立调用的 system prompt：中文保持原模板逐字不变，其余返回英文版。 */
+export function systemPromptFor(locale) {
+  return locale === 'zh' ? FALLBACK_SYSTEM_PROMPT : FALLBACK_SYSTEM_PROMPT_EN
+}
+
 /** 归一化一个风格 id。 */
 export function pickStyle(value) {
   return typeof value === 'string' && Object.hasOwn(STYLES, value) ? value : STYLE_ORDER[0]

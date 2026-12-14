@@ -1,43 +1,62 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import vm from 'node:vm'
 import {
   apply,
   buildInstruction,
+  buildPolishRequest,
   buildResultExtras,
+  buildUnderstandingInstruction,
   cleanResult,
+  correctionNote,
+  detectDraftLocale,
   fidelityCheck,
   inject,
   looksClearEnough,
   splitSections,
   stripToolCalls,
+  systemPromptFor,
 } from '../packages/dsh-prompt-wit/index.js'
+import {
+  FALLBACK_SYSTEM_PROMPT,
+  FALLBACK_SYSTEM_PROMPT_EN,
+} from '../packages/dsh-prompt-wit/src/prompts/system.js'
+
+const ZH_DRAFT = '把登录页按钮改成蓝色'
+const EN_DRAFT = 'Change the login button to blue'
+const HAS_CJK = /[\u3400-\u9fff\uf900-\ufaff]/u
 
 test('one-step injects <situation> before <task>', () => {
-  const text = buildInstruction('x', 'balanced', { mode: 'one-step' })
+  const text = buildInstruction(ZH_DRAFT, 'balanced', { mode: 'one-step' })
   assert.ok(text.includes('<situation>'))
   assert.ok(text.indexOf('<situation>') < text.indexOf('<task>'))
 })
 
 test('one-step <situation> says not to restate existing context', () => {
-  const text = buildInstruction('x', 'balanced', { mode: 'one-step' })
+  const text = buildInstruction(ZH_DRAFT, 'balanced', { mode: 'one-step' })
   assert.ok(text.includes('不要复述已有上下文'))
 })
 
 test('step2 does not inject <situation>', () => {
-  const text = buildInstruction('x', 'balanced', { mode: 'step2' })
+  const text = buildInstruction(ZH_DRAFT, 'balanced', { mode: 'step2' })
   assert.ok(!text.includes('<situation>'))
 })
 
 test('step2 asks only for gaps and no padding', () => {
-  const text = buildInstruction('x', 'balanced', { mode: 'step2' })
+  const text = buildInstruction(ZH_DRAFT, 'balanced', { mode: 'step2' })
   assert.ok(text.includes('不要复述'))
   assert.ok(text.includes('不要为凑齐四项而注水'))
 })
 
 test('style carries its own LENGTH policy (clear-as-is lives in the style)', () => {
-  assert.ok(buildInstruction('x', 'concise', { mode: 'step2' }).includes('LENGTH: Minimal'))
-  assert.ok(buildInstruction('x', 'concise', { mode: 'step2' }).toLowerCase().includes('as-is'))
-  assert.ok(buildInstruction('x', 'detailed', { mode: 'step2' }).includes('LENGTH: Structured'))
+  assert.ok(buildInstruction(ZH_DRAFT, 'concise', { mode: 'step2' }).includes('LENGTH: Minimal'))
+  assert.ok(
+    buildInstruction(ZH_DRAFT, 'concise', { mode: 'step2' }).toLowerCase().includes('as-is'),
+  )
+  assert.ok(
+    buildInstruction(ZH_DRAFT, 'detailed', { mode: 'step2' }).includes('LENGTH: Structured'),
+  )
 })
 
 test('looksClearEnough recognises clear vs vague drafts', () => {
@@ -52,8 +71,10 @@ test('fidelityCheck passes when tokens are preserved', () => {
 })
 
 test('instruction tells the model not to call tools', () => {
-  assert.ok(buildInstruction('x', 'balanced', { mode: 'one-step' }).includes('不要调用任何工具'))
-  assert.ok(buildInstruction('x', 'balanced', { mode: 'step2' }).includes('不要调用任何工具'))
+  assert.ok(
+    buildInstruction(ZH_DRAFT, 'balanced', { mode: 'one-step' }).includes('不要调用任何工具'),
+  )
+  assert.ok(buildInstruction(ZH_DRAFT, 'balanced', { mode: 'step2' }).includes('不要调用任何工具'))
 })
 
 test('stripToolCalls removes tool-call artifacts', () => {
@@ -250,5 +271,152 @@ test('apply clamps out-of-range timeoutMs and never leaks inflight lock', async 
     const second = await route.fetch(makeJsonRequest({ sessionId: 's-1', text: '' }))
     assert.equal(second.status, 200)
     assert.equal((await second.json()).code, 'empty_input')
+  }
+})
+
+test('detectDraftLocale identifies CJK vs non-CJK drafts', () => {
+  assert.equal(detectDraftLocale(ZH_DRAFT), 'zh')
+  assert.equal(detectDraftLocale('把 Button 改成 primary'), 'zh')
+  assert.equal(detectDraftLocale(EN_DRAFT), 'en')
+  assert.equal(detectDraftLocale(''), 'en')
+  assert.equal(detectDraftLocale(undefined), 'en')
+})
+
+test('systemPromptFor returns exact ZH prompt and CJK-free EN prompt', () => {
+  assert.equal(systemPromptFor('zh'), FALLBACK_SYSTEM_PROMPT)
+  assert.ok(systemPromptFor('zh').includes('"待确认"'))
+  assert.equal(systemPromptFor('en'), FALLBACK_SYSTEM_PROMPT_EN)
+  assert.ok(systemPromptFor('en').includes('"TBD"'))
+  assert.equal(HAS_CJK.test(systemPromptFor('en')), false)
+})
+
+test('buildUnderstandingInstruction switches templates for EN vs ZH and supports locale override', () => {
+  const zh = buildUnderstandingInstruction(ZH_DRAFT)
+  assert.ok(zh.includes('只输出一份简短理解'))
+  assert.ok(zh.includes('不要调用任何工具'))
+
+  const en = buildUnderstandingInstruction(EN_DRAFT)
+  assert.ok(en.includes('<task>'))
+  assert.ok(en.includes('<constraints>'))
+  assert.ok(en.toLowerCase().includes('do not call any tools'))
+  assert.equal(HAS_CJK.test(en), false)
+
+  const forcedZh = buildUnderstandingInstruction(EN_DRAFT, { locale: 'zh' })
+  assert.ok(forcedZh.includes('只输出一份简短理解'))
+  const forcedEn = buildUnderstandingInstruction(ZH_DRAFT, { locale: 'en' })
+  assert.ok(forcedEn.toLowerCase().includes('do not call any tools'))
+})
+
+test('buildInstruction generates CJK-free English templates across one-step, step2, and baseline', () => {
+  const oneStep = buildInstruction(EN_DRAFT, 'balanced', { mode: 'one-step' })
+  assert.ok(oneStep.includes('<situation>'))
+  assert.ok(oneStep.indexOf('<situation>') < oneStep.indexOf('<task>'))
+  assert.ok(oneStep.includes('do not restate existing context'))
+  assert.ok(oneStep.includes('Do not call any tools'))
+  assert.ok(oneStep.includes('TBD'))
+  assert.equal(HAS_CJK.test(oneStep), false)
+
+  const step2 = buildInstruction(EN_DRAFT, 'concise', {
+    mode: 'step2',
+    understanding: 'User wants the primary login button styled blue.',
+  })
+  assert.ok(!step2.includes('<situation>'))
+  assert.ok(step2.includes('<understanding>'))
+  assert.ok(step2.includes('LENGTH: Minimal'))
+  assert.ok(step2.toLowerCase().includes('do not call any tools'))
+  assert.ok(step2.includes('TBD'))
+  assert.equal(HAS_CJK.test(step2), false)
+
+  const baseline = buildInstruction(EN_DRAFT, 'detailed', { mode: 'baseline' })
+  assert.ok(!baseline.includes('<situation>'))
+  assert.ok(baseline.includes('LENGTH: Structured'))
+  assert.ok(baseline.includes('"TBD"'))
+  assert.equal(HAS_CJK.test(baseline), false)
+})
+
+test('buildInstruction preserves Chinese templates across one-step, step2, and baseline', () => {
+  const step2 = buildInstruction(ZH_DRAFT, 'balanced', {
+    mode: 'step2',
+    understanding: '用户希望把按钮背景改成蓝色。',
+  })
+  assert.ok(step2.includes('上一轮得到的、对原始指令意图的理解'))
+  assert.ok(step2.includes('待确认'))
+  const baseline = buildInstruction(ZH_DRAFT, 'balanced', { mode: 'baseline' })
+  assert.ok(baseline.includes('缺口用「待确认」占位'))
+})
+
+test('correctionNote and buildPolishRequest match draft locale', () => {
+  const enNote = correctionNote({ missing: ['v1.2.3', 'loginBtn'] }, 'en')
+  assert.ok(enNote.includes('restore them verbatim'))
+  assert.ok(enNote.includes('no tool calls'))
+  assert.ok(enNote.includes('«v1.2.3», «loginBtn»'))
+  assert.equal(HAS_CJK.test(enNote), false)
+
+  const zhNote = correctionNote({ missing: ['v1.2.3'] }, 'zh')
+  assert.ok(zhNote.includes('这些原始 token 丢了'))
+
+  const fakeCtx = { get: () => undefined }
+  const reqBody = { provider: 'mock', model: 'm1' }
+  const enReq = buildPolishRequest(fakeCtx, undefined, reqBody, EN_DRAFT, 'balanced', undefined)
+  assert.equal(enReq.request.system, FALLBACK_SYSTEM_PROMPT_EN)
+  assert.equal(HAS_CJK.test(enReq.request.system), false)
+  assert.equal(HAS_CJK.test(enReq.request.messages[0].content[0].text), false)
+
+  const zhReq = buildPolishRequest(fakeCtx, undefined, reqBody, ZH_DRAFT, 'balanced', undefined)
+  assert.equal(zhReq.request.system, FALLBACK_SYSTEM_PROMPT)
+})
+
+test('client locale dictionaries localize all server error codes in both zh and en', () => {
+  const source = readFileSync(
+    new URL('../packages/dsh-prompt-wit/src/client.js', import.meta.url),
+    'utf8',
+  )
+  let loaded
+  const sandbox = {
+    window: { __ModuleLoader__: { load: (m) => (loaded = m) } },
+    globalThis: {},
+  }
+  vm.runInNewContext(source, sandbox)
+  const fakeReact = {
+    createElement: () => null,
+    useCallback: (f) => f,
+    useEffect: () => {},
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [v, () => {}],
+  }
+  const plugin = loaded.factory(() => fakeReact)
+  let dicts
+  plugin.apply({
+    effect: (fn) => fn(),
+    locale: {
+      register: (_ns, value) => {
+        dicts = value
+      },
+      bind: () => (k) => k,
+    },
+    slots: { inject: () => {}, register: () => {} },
+  })
+  const codes = [
+    'no_model',
+    'busy',
+    'rate_limited',
+    'aborted',
+    'fidelity_failed',
+    'not_completed',
+    'tool_calls',
+    'tool_call_leak',
+    'empty_result',
+    'empty_input',
+    'too_long',
+    'draft_too_vague',
+    'invalid_request',
+    'internal',
+  ]
+  for (const code of codes) {
+    assert.equal(typeof dicts.zh[`err.${code}`], 'string')
+    assert.ok(dicts.zh[`err.${code}`].length > 0)
+    assert.equal(typeof dicts.en[`err.${code}`], 'string')
+    assert.ok(dicts.en[`err.${code}`].length > 0)
+    assert.equal(HAS_CJK.test(dicts.en[`err.${code}`]), false)
   }
 })

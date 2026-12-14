@@ -24,11 +24,17 @@
  * @module @metal-huang/dsh-prompt-wit
  */
 
-import { FALLBACK_SYSTEM_PROMPT, pickStyle } from './src/prompts/system.js'
+import { detectDraftLocale, pickStyle, systemPromptFor } from './src/prompts/system.js'
 import { buildInstruction } from './src/prompts/instruction.js'
 import { buildUnderstandingInstruction } from './src/prompts/understanding.js'
 
-export { pickStyle, buildInstruction, buildUnderstandingInstruction }
+export {
+  detectDraftLocale,
+  pickStyle,
+  systemPromptFor,
+  buildInstruction,
+  buildUnderstandingInstruction,
+}
 
 /** 硬依赖服务：`connection`（跨端鉴权 `/api` 路由，Web/桌面通用）与 `llm`（发请求）。 */
 export const inject = ['connection', 'llm']
@@ -392,7 +398,7 @@ export function buildPolishRequest(ctx, session, request, draft, styleId, signal
       ? {}
       : { reasoningEffort: selection.reasoningEffort }),
     messages: [instructionMessage(draft, styleId, 'baseline')],
-    system: FALLBACK_SYSTEM_PROMPT,
+    system: systemPromptFor(detectDraftLocale(draft)),
     ...(session?.id === undefined ? {} : { sessionId: session.id }),
     signal,
   }
@@ -417,7 +423,7 @@ function buildStep2Request(ctx, session, request, draft, styleId, understanding,
     messages: [
       instructionMessage(draft, styleId, hasUnderstanding ? 'step2' : 'baseline', understanding),
     ],
-    system: FALLBACK_SYSTEM_PROMPT,
+    system: systemPromptFor(detectDraftLocale(draft)),
     ...(session?.id === undefined ? {} : { sessionId: session.id }),
     signal,
   }
@@ -566,8 +572,26 @@ async function callModel(ctx, request, signal) {
   return { ok: true, text: cleaned, usage }
 }
 
-/** 保真校验失败时，重试携带的纠正说明（XML 包裹）。 */
-function correctionNote(check) {
+/** 保真校验失败时，重试携带的纠正说明（XML 包裹，按草稿语言选中文或英文）。 */
+export function correctionNote(check, locale = 'zh') {
+  if (locale !== 'zh') {
+    const lines = [
+      '<correction>',
+      'The previous completion failed fidelity verification. Fix it strictly as follows:',
+    ]
+    if (check.missing.length > 0) {
+      lines.push(
+        `1. These original tokens were dropped — restore them verbatim without modification: ${check.missing
+          .map((token) => `«${token}»`)
+          .join(', ')}`,
+      )
+    }
+    lines.push(
+      '2. Return only the corrected prompt text, with no explanation and no tool calls.',
+      '</correction>',
+    )
+    return lines.join('\n')
+  }
   const lines = ['<correction>', '上一次补全没有通过保真校验，请严格按下面修正：']
   if (check.missing.length > 0) {
     lines.push(
@@ -581,11 +605,11 @@ function correctionNote(check) {
 }
 
 /** 一条追加给纠正重试的 user 消息。 */
-function correctionMessage(check) {
+function correctionMessage(check, locale) {
   return {
     id: `prompt-wit-fix-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     role: 'user',
-    content: [{ type: 'text', text: correctionNote(check) }],
+    content: [{ type: 'text', text: correctionNote(check, locale) }],
     source: { kind: 'user' },
   }
 }
@@ -664,7 +688,7 @@ async function runGuarded(ctx, request, draft, styleId, options, signal) {
     messages: [
       ...(Array.isArray(request.messages) ? request.messages : []),
       priorAssistant,
-      correctionMessage(check),
+      correctionMessage(check, detectDraftLocale(draft)),
     ],
   }
   const retry = await callModel(ctx, retryRequest, signal)
@@ -803,7 +827,7 @@ async function polishViaSubagent(ctx, fork, parentAgent, draft, styleId, signal,
     fork.subagents,
     fork.provider,
     parentAgent,
-    `${instruction}\n\n${correctionNote(check)}`,
+    `${instruction}\n\n${correctionNote(check, detectDraftLocale(draft))}`,
     signal,
     cleanup,
   )
