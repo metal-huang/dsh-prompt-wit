@@ -1,7 +1,7 @@
-# @metal-huang/dsh-prompt-wit / 妙思
+# dsh-prompt-wit / 妙思
 
-[![npm](https://img.shields.io/npm/v/@metal-huang/dsh-prompt-wit)](https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit)
-[![license](https://img.shields.io/npm/l/@metal-huang/dsh-prompt-wit)](https://github.com/metal-huang/dsh-prompt-wit/blob/main/LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-prompt-wit)](https://www.npmjs.com/package/dsh-prompt-wit)
+[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](https://github.com/metal-huang/dsh-prompt-wit/blob/main/LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
 ![Prompt Wit completing a terse draft in place with an editable preview bar](https://raw.githubusercontent.com/metal-huang/dsh-prompt-wit/main/packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
@@ -15,10 +15,10 @@ main session, preserving concrete facts verbatim, and reverting in one click.
 
 ```bash
 # Web profile
-dsh plugin --profile web add @metal-huang/dsh-prompt-wit
+dsh plugin --profile web add dsh-prompt-wit
 
 # Desktop profile
-dsh plugin --profile desktop add @metal-huang/dsh-prompt-wit
+dsh plugin --profile desktop add dsh-prompt-wit
 ```
 
 Restart the app (or reload the web page). The button appears at the right of the

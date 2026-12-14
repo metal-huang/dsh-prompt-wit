@@ -14,7 +14,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@metal-huang/dsh-prompt-wit',
+  id: 'dsh-prompt-wit',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -1650,7 +1650,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           if (typeof document === 'undefined') return undefined
           const style = document.createElement('style')
-          style.setAttribute('data-plugin', '@metal-huang/dsh-prompt-wit')
+          style.setAttribute('data-plugin', 'dsh-prompt-wit')
           style.textContent = CSS
           document.head.appendChild(style)
           return () => style.remove()

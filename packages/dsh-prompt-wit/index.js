@@ -21,7 +21,7 @@
  * workspace 而非运行安装的，所以这里只用 `llm` / `webServer` 服务文档化的普通
  * 结构来拼请求与消费流。
  *
- * @module @metal-huang/dsh-prompt-wit
+ * @module dsh-prompt-wit
  */
 
 import { detectDraftLocale, pickStyle, systemPromptFor } from './src/prompts/system.js'

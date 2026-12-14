@@ -1,7 +1,7 @@
 # dsh-prompt-wit / 妙思
 
-[![npm](https://img.shields.io/npm/v/@metal-huang/dsh-prompt-wit)](https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit)
-[![license](https://img.shields.io/npm/l/@metal-huang/dsh-prompt-wit)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-prompt-wit)](https://www.npmjs.com/package/dsh-prompt-wit)
+[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
 English · [中文说明](README.zh-CN.md)
@@ -52,10 +52,10 @@ read-only downgrade that has not landed.
 
 ```bash
 # Web profile
-dsh plugin --profile web add @metal-huang/dsh-prompt-wit
+dsh plugin --profile web add dsh-prompt-wit
 
 # Desktop profile
-dsh plugin --profile desktop add @metal-huang/dsh-prompt-wit
+dsh plugin --profile desktop add dsh-prompt-wit
 ```
 
 Restart the app (or reload the web page). The button appears at the right of the

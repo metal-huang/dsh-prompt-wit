@@ -1,4 +1,4 @@
 - insert:
     - id: prompt-wit
-      name: '@metal-huang/dsh-prompt-wit'
+      name: dsh-prompt-wit
       config: {}

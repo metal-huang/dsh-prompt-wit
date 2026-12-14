@@ -62,7 +62,7 @@ export function scanTextContent(relFile, text) {
 }
 
 function lockEntryIssue(pkgPath, entry) {
-  if (entry?.link === true && !pkgPath.startsWith('node_modules/@metal-huang/')) {
+  if (entry?.link === true && entry?.resolved !== 'packages/dsh-prompt-wit') {
     return `package-lock.json [${pkgPath}] has local link -> reinstall from https://registry.npmjs.org/`
   }
   if (typeof entry?.resolved === 'string' && MIRROR_HOST.test(entry.resolved)) {

@@ -14,7 +14,7 @@ name: publish
 #         release (used below only when non-empty), push to `main` so CI
 #         publishes to npm, tags, and creates the GitHub Release, then bind
 #         Trusted Publishing at
-#           https://www.npmjs.com/package/@metal-huang/dsh-prompt-wit/access
+#           https://www.npmjs.com/package/dsh-prompt-wit/access
 #         (repository `metal-huang/dsh-prompt-wit`, workflow `publish.yml`) and
 #         delete the secret; or
 #     (b) publish the initial version locally (`npm publish --access public`),
@@ -118,7 +118,7 @@ jobs:
               create_tag=true
             fi
             set +e
-            npm_lookup=$(npm view "@metal-huang/dsh-prompt-wit@$version" version 2>&1)
+            npm_lookup=$(npm view "dsh-prompt-wit@$version" version 2>&1)
             npm_status=$?
             set -e
             if [ "$npm_status" -eq 0 ]; then

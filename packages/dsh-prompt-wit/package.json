@@ -1,5 +1,5 @@
 {
-  "name": "@metal-huang/dsh-prompt-wit",
+  "name": "dsh-prompt-wit",
   "version": "0.4.3",
   "type": "module",
   "license": "MIT",
