@@ -8,45 +8,28 @@ English · [中文说明](README.zh-CN.md)
 
 ![Prompt Wit completing a terse draft in place with an editable preview bar](packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
 
-**Completion, not rewriting.** A single button in the DeepSeek Harness composer
-completes a terse draft into **the next instruction you send to the AI in this
-same conversation**. The recipient already has the full preceding context, so it
-only fills the gaps and never restates background, facts, or decisions — giving
-you a shorter, sharper instruction, filled back in place and revertible in one
-click.
+A context-aware prompt completion button in the DeepSeek Harness composer. It turns a terse draft into **the next instruction to send in this conversation**: because the AI already has the full preceding context, Prompt Wit fills in missing specifics without restating background or prior decisions, writes the result back in place, and lets you revert in one click.
 
-The value is disambiguation: resolve "it / this / the thing above", infer the
-constraints and output shape the draft leaves implicit, and keep every concrete
-fact (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim.
+Its main job is disambiguation — resolving "it / this / the one above", making implicit constraints and output shapes explicit, and keeping concrete facts (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim.
 
-## What it does
+## Example
 
-- **One button, two routes.** Left-click completes the draft. The default is
-  **two-step**: first read the full session context and write down an
-  *understanding* of what you really want, then complete the prompt in a clean
-  seat that is not dragged by the whole conversation. Right-click switches to
-  **one-step** (main seat, full context, single call — faster, but easier to be
-  pulled off-track on the same topic).
-- **Four styles.** Balanced / concise / detailed / code, picked from the same
-  right-click menu and remembered across reloads.
-- **A/B switch.** The right-click menu has a *Completion mode* group: two-step
-  (better) or one-step (faster). Default is two-step.
-- **Revert in one click.** The result is written back as a draft; the button
-  turns into a revert arrow. Editing the draft afterwards drops the backup.
-- **Fidelity guard.** Numbers, versions, paths, URLs, quoted text, and code
-  identifiers must survive verbatim; a failed check triggers one correction
-  retry, and still failing leaves the draft untouched.
-- **Never dirties the main session.** No appended messages, no new turn, no
-  compaction — the completion runs as a side call.
-- **Cancel while generating.** Click again to cancel; the draft is restored.
+- **Conversation context**: just agreed to switch the token-expiry retry logic in `src/auth.ts` to exponential backoff.
+- **Terse draft**: `make that change and don't forget unit tests`
+- **Completed prompt**: `Update the token-expiry retry logic in src/auth.ts to use exponential backoff, and add unit tests covering it.`
 
-The full-access fork-subagent route (mode C) exists but ships **off by
-default** — it is a genuine agent loop with tools, and only safe after a
-read-only downgrade that has not landed.
+## What It Does
+
+- **Left-click to complete, right-click to tune**: defaults to **two-step mode** (distill user intent from the full session first, then complete the draft in a clean call so long threads do not pull it off-track); switch to **one-step mode** from the right-click menu for faster single-call completion.
+- **Four styles**: balanced / concise / detailed / code, selectable from the right-click menu and persisted across reloads.
+- **One-click revert**: the completed text replaces the draft and the button turns into a revert arrow; manually editing the draft clears the backup.
+- **Fact fidelity check**: numbers, versions, paths, URLs, quoted text, and code identifiers must survive verbatim; a failed check retries once with correction, and if it still fails the original draft stays untouched.
+- **Zero clutter in the main session**: runs as a side call — no extra messages, no extra turn, no compaction triggered.
+- **Cancel mid-generation**: click again while generating to abort and restore the original draft.
 
 ## Requirements
 
-- DeepSeek Harness (desktop or web profile). The same build works in both.
+- DeepSeek Harness (desktop or web profile; the same build works in both).
 
 ## Install
 
@@ -58,8 +41,7 @@ dsh plugin --profile web add dsh-prompt-wit
 dsh plugin --profile desktop add dsh-prompt-wit
 ```
 
-Restart the app (or reload the web page). The button appears at the right of the
-composer, before the send button.
+Restart the app (or reload the web page). The button appears at the right of the composer, before the send button.
 
 <details>
 <summary>Installing from a local checkout</summary>
@@ -83,18 +65,11 @@ npm run build        # rebuild the client artifact
 npm run release      # publish a snapshot for the desktop profile
 ```
 
-`packages/dsh-prompt-wit/src/client.js` is the hand-written client source; the
-prompt templates live in `packages/dsh-prompt-wit/src/prompts/`. The build writes
-`packages/dsh-prompt-wit/client.js`, which is generated and not tracked by git.
-Never edit it by hand.
-
-See [AGENTS.md](AGENTS.md) for the repository rules and development conventions.
+`packages/dsh-prompt-wit/src/client.js` is the hand-written client source and `packages/dsh-prompt-wit/src/prompts/` holds the prompt templates. `packages/dsh-prompt-wit/client.js` is generated by `npm run build`, untracked by git, and must not be edited by hand. See [AGENTS.md](AGENTS.md) for repository rules.
 
 ## Contributing
 
-Bug fixes and documentation are welcome. Features, behaviour changes, new
-defaults, and new dependencies need an issue first — the full rules are in
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Bug fixes and documentation are welcome. Features, behaviour changes, new defaults, and new dependencies require an issue first — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
