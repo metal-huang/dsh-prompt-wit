@@ -1,0 +1,31 @@
+# dsh-prompt-wit (Prompt Wit / 妙思)
+
+> Context-aware prompt completion and disambiguation button in the DeepSeek Harness (DSH) composer: turns terse follow-up drafts into clear next instructions via a read-only side call without dirtying the main session, with a verbatim fact-fidelity guard and one-click revert.
+
+## Canonical Pages
+
+- DSH Ecosystem Overview: https://metal-huang.github.io/dsh/
+- DSH Plugin Toolchain Guide: https://metal-huang.github.io/dsh/toolchain/
+- GitHub Repository: https://github.com/metal-huang/dsh-prompt-wit
+- npm Package: https://www.npmjs.com/package/dsh-prompt-wit
+
+## Install
+
+```bash
+dsh plugin --profile web add dsh-prompt-wit
+dsh plugin --profile desktop add dsh-prompt-wit
+```
+
+## Key Capabilities
+
+- Disambiguates pronouns and terse follow-ups ("it / this / above") using current conversation context without restating background the AI already has.
+- Two-step mode (default: intent distillation + clean completion) and one-step mode, plus 4 persisted styles (`balanced`, `concise`, `detailed`, `code`).
+- Verbatim fact-fidelity guard protecting numbers, versions, paths, URLs, quoted strings, and code identifiers (retries once on mismatch, otherwise preserves original draft).
+- Authenticated side call reusing cache-warm prefix: zero appended turns, zero compaction triggered, never auto-sends.
+- Editable preview bar, session-switch persistence, mid-generation cancel, and one-click revert.
+
+## Companion DSH Open-Source Projects
+
+- dsh-plugin-toolchain: https://github.com/metal-huang/dsh-plugin-toolchain
+- dsh-workspace-split: https://github.com/metal-huang/dsh-workspace-split
+- dsh-session-recap: https://github.com/metal-huang/dsh-session-recap

@@ -4,11 +4,11 @@
 [![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-English · [中文说明](README.zh-CN.md)
+English · [中文说明](docs/README.zh-CN.md)
 
 ![Prompt Wit completing a terse draft in place with an editable preview bar](packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
 
-A context-aware prompt completion button in the DeepSeek Harness composer. It turns a terse draft into **the next instruction to send in this conversation**: because the AI already has the full preceding context, Prompt Wit fills in missing specifics without restating background or prior decisions, writes the result back in place, and lets you revert in one click.
+A context-aware prompt completion button in the DeepSeek Harness (DSH) composer. It turns a terse draft into **the next instruction to send in this conversation**: because the AI already has the full preceding context, Prompt Wit fills in missing specifics without restating background or prior decisions, writes the result back in place, and lets you revert in one click. Part of the [DeepSeek Harness Open-Source Ecosystem](https://metal-huang.github.io/dsh/) and tested with [dsh-plugin-toolchain](https://metal-huang.github.io/dsh/toolchain/).
 
 Its main job is disambiguation — resolving "it / this / the one above", making implicit constraints and output shapes explicit, and keeping concrete facts (numbers, versions, paths, URLs, quoted text, code identifiers) verbatim.
 
@@ -26,6 +26,17 @@ Its main job is disambiguation — resolving "it / this / the one above", making
 - **Fact fidelity check**: numbers, versions, paths, URLs, quoted text, and code identifiers must survive verbatim; a failed check retries once with correction, and if it still fails the original draft stays untouched.
 - **Zero clutter in the main session**: runs as a side call — no extra messages, no extra turn, no compaction triggered.
 - **Cancel mid-generation**: click again while generating to abort and restore the original draft.
+
+## FAQ
+
+- **How is Prompt Wit different from a `/prompt` template or snippet library?**
+  Snippet libraries expand static templates. Prompt Wit reads the current conversation context and disambiguates terse follow-up drafts (resolving "it / this / above", surfacing implicit constraints, and keeping numbers, paths, URLs, and code identifiers verbatim) without repeating background the AI already has.
+- **Does completing a draft pollute my main conversation or trigger compaction?**
+  No. Prompt Wit runs as an authenticated side call that reuses the session's cache-warm prefix without appending turns or mutating session history.
+- **What happens if the model alters a file path, version number, or identifier?**
+  A built-in fact-fidelity guard checks that concrete facts survive verbatim. On mismatch it retries once with correction; if it still fails, your original draft is left untouched.
+- **Can I undo a completion or cancel mid-generation?**
+  Yes. Clicking the button while generating cancels immediately; after completion, click the revert arrow to restore your original draft in one click.
 
 ## Requirements
 

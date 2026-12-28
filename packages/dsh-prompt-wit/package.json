@@ -3,16 +3,23 @@
   "version": "0.4.4",
   "type": "module",
   "license": "MIT",
-  "description": "妙思 Prompt Wit — context-aware prompt polish for the DeepSeek Harness composer that reuses the session's cache-warm prefix without dirtying the main session.",
+  "author": {
+    "name": "metal-huang",
+    "url": "https://github.com/metal-huang"
+  },
+  "description": "Prompt Wit (妙思) — context-aware prompt completion and disambiguation for the DeepSeek Harness (DSH) composer without dirtying the main session.",
   "keywords": [
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
+    "deepseek-harness-plugin",
     "prompt",
     "prompt-polish",
-    "prompt-completion"
+    "prompt-completion",
+    "prompt-disambiguation",
+    "composer"
   ],
-  "homepage": "https://github.com/metal-huang/dsh-prompt-wit#readme",
+  "homepage": "https://metal-huang.github.io/dsh/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/metal-huang/dsh-prompt-wit.git"

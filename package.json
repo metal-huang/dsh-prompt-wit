@@ -17,8 +17,9 @@
     "test": "node --test \"test/**/*.test.js\"",
     "check": "npm run check:fast && npm test",
     "build": "node gate/build_plugin.mjs",
+    "check:pack": "node scripts/check-pack.mjs",
     "release": "node scripts/release.mjs",
-    "check:full": "npm run check && npm run build",
+    "check:full": "npm run check && npm run build && npm run check:pack",
     "ratchet:tighten": "node gate/ratchet_tighten.mjs",
     "e2e": "dsh-plugin-e2e run"
   },

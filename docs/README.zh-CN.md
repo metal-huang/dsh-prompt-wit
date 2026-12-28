@@ -1,12 +1,12 @@
 # dsh-prompt-wit / 妙思
 
 [![npm](https://img.shields.io/npm/v/dsh-prompt-wit)](https://www.npmjs.com/package/dsh-prompt-wit)
-[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](LICENSE)
+[![license](https://img.shields.io/npm/l/dsh-prompt-wit)](../LICENSE)
 [![DeepSeek Harness](https://img.shields.io/badge/DSH-web%20%7C%20desktop-blue)](https://github.com/deepseek-ai/deepseek-harness)
 
-[English](README.md) · 中文说明
+[English](../README.md) · 中文说明
 
-![妙思 Prompt Wit：结合上下文补全草稿并展示可编辑预览条](packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
+![妙思 Prompt Wit：结合上下文补全草稿并展示可编辑预览条](../packages/dsh-prompt-wit/assets/prompt-wit-preview.png)
 
 DeepSeek Harness 输入框里的上下文提示词补全按钮：把随手写的短草稿**补成本会话的下一句指令**。接收方 AI 已有整段上下文，因此只补缺口、不复述背景与既定结论；结果回填到草稿原位，一键可回退。
 
@@ -65,12 +65,12 @@ npm run build        # 重建客户端产物
 npm run release      # 发布桌面 profile 用的快照
 ```
 
-`packages/dsh-prompt-wit/src/client.js` 是手写的客户端源码；提示词模板在 `packages/dsh-prompt-wit/src/prompts/`。构建产物 `packages/dsh-prompt-wit/client.js` 由 `npm run build` 生成、不入库，**不要手改**。仓库规则与开发约定见 [AGENTS.md](AGENTS.md)。
+`packages/dsh-prompt-wit/src/client.js` 是手写的客户端源码；提示词模板在 `packages/dsh-prompt-wit/src/prompts/`。构建产物 `packages/dsh-prompt-wit/client.js` 由 `npm run build` 生成、不入库，**不要手改**。仓库规则与开发约定见 [AGENTS.md](../AGENTS.md)。
 
 ## 贡献
 
-欢迎修 bug 和改文档。新功能、行为变更、改默认值、新增依赖请先开 issue——完整规则见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
+欢迎修 bug 和改文档。新功能、行为变更、改默认值、新增依赖请先开 issue——完整规则见 [CONTRIBUTING.zh-CN.md](../CONTRIBUTING.zh-CN.md)。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](../LICENSE)

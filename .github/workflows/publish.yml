@@ -182,7 +182,7 @@ jobs:
       # consecutive builds agreeing byte for byte.
       - name: Verify
         if: steps.version.outputs.release == 'true'
-        run: npm run check
+        run: npm run check && npm run check:pack
 
       # Publish to npm BEFORE pushing the Git tag so a failed publish (such as
       # missing first-time Trusted Publishing setup or a registry outage) never
