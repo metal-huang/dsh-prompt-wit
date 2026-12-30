@@ -1,5 +1,13 @@
 # Changelog / 变更日志
 
+## 0.4.5 — 2026-12-28
+
+### 中文
+
+#### 变更
+
+- **文档与 npm 包面完善。** README 补充补全前后示例并移除未上线模式说明；将中文文档迁至 `docs/README.zh-CN.md`，完善 `packages/dsh-prompt-wit/README.md` 与包元数据，新增 `SECURITY.md`、`llms.txt` 与发布前包面检查 `scripts/check-pack.mjs`。
+
 ## 0.4.4 — 2026-12-14
 
 ### 中文
@@ -11,7 +19,7 @@
 
 #### 修复与加固
 
-- **Web / Desktop 跨端鉴权与流式请求体上限。** 服务端迁至 `ctx.connection.fetch.register('/api/dsh-prompt-wit/polish')` 并启用 `streaming` 流式 256 KiB 截断；客户端走同源 `/api` 或 `transport.fetch`，兼容 DSH `0.2.2` / `0.2.3+` 与 Electron 桌面端。
+- **Web / Desktop 跨端鉴权与流式请求体上限。** 服务端迁至 `ctx.connection.fetch.register('/api/dsh-prompt-wit/polish')` 并启用 `streaming` 流式 256 KiB 截断；客户端走同源 `/api` 或 `transport.fetch`，兼容 DSH `0.2.2-rc.x` / `0.2.3-alpha.x` 及更新版本与 Electron 桌面端。
 - **交互与安全加固。** 修复多代码块误剥离、`inlineNodes` 链接 scheme 防 XSS、`noChange` 轻提示、菜单与预览条双 `Esc` 分层关闭、空草稿键盘 `Shift+F10` 可达性以及非法超时配置清理。
 - **仓库门禁与发布。** 包名切为无前缀 `dsh-prompt-wit`，新增隐私/锁文件门禁与传输/槽位 ESLint 守卫，启用 npm OIDC Trusted Publishing。
 
