@@ -2,9 +2,9 @@
  * 平台原生包自检（preflight）。
  *
  * 背景：`node_modules` 若被两个操作系统共用（同一路径，如 Windows 的 D:\ 与 WSL 的 /mnt/d），
- * npm 会按"当前运行平台"去装 `optionalDependencies` 里的原生包（jscpd 的 windows/linux/darwin 变体），
+ * 包管理器会按"当前运行平台"去装 `optionalDependencies` 里的原生包（jscpd 的 windows/linux/darwin 变体），
  * 谁最后装谁覆盖 → 在另一个系统上跑门禁时就会拿到错误平台二进制、报"无法解析输出"之类的迷之错误。
- * 本脚本在跑 dup 门禁前自检：出现"非当前平台"或"缺当前平台"的原生包就明确报错并提示 `npm ci`。
+ * 本脚本在跑 dup 门禁前自检：出现"非当前平台"或"缺当前平台"的原生包就明确报错并提示 `pnpm install --frozen-lockfile`。
  */
 import { readdirSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -53,7 +53,9 @@ export function assertNativePlatform() {
   console.error(
     '  原因：node_modules 被另一个操作系统安装过（同一路径跨 OS 装包会按运行平台替换原生可选包）。',
   )
-  console.error('  修复：在【当前系统】运行 `npm ci` 重装；不要改 package.json / package-lock。')
+  console.error(
+    '  修复：在【当前系统】运行 `pnpm install --frozen-lockfile` 重装；不要改 package.json / pnpm-lock.yaml。',
+  )
   process.exit(1)
 }
 
